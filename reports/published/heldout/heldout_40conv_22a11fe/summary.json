@@ -1,0 +1,744 @@
+{
+  "manifest": {
+    "run_id": "run-20261227-170443-39ac70",
+    "date_utc": "2026-12-27T17:04:43.449301+00:00",
+    "git_commit": "22a11fe",
+    "dataset_path": "C:\\Users\\Bhrugu\\projects\\VVenturex\\tests\\data\\heyhr_heldout.jsonl",
+    "dataset_sha256": "3ce482a7383cfc926ca9ac1c1df041c6a7754864aa4b1e43cc0bb225014f9736",
+    "dataset_split": "heldout",
+    "total_conversations": 40,
+    "total_turns": 70,
+    "configs": [
+      "baseline-v1",
+      "opt-hybrid-tier0"
+    ],
+    "price_date": "2026-12-07",
+    "models": {
+      "guardrail": "gemini/gemma-4-26b-a4b-it",
+      "small": "groq/openai/gpt-oss-20b",
+      "large": "gemini/gemini-3-flash-preview",
+      "embed": "gemini/gemini-embedding-001"
+    },
+    "status": "completed",
+    "updated_utc": "2026-12-27T17:22:23.396790+00:00",
+    "interrupted_at": null,
+    "notes": "Blind 40-conv / 70-turn held-out run on frozen commit 22a11fe. opt-hybrid-tier0 answer calls (groq/openai/gpt-oss-20b): 50/50 with 0 failovers. Google free-tier failovers during run: 48 shared guardrail calls (gemma-4-26b-a4b-it -> qwen3.8-27b on HTTP 503; 21 served by Gemma 4) and 39 baseline-v1 calls (gemini-3-flash-preview -> 38x gemini-3.1-flash-lite, 1x gpt-oss-20b on daily quota). Three turns (H26 gym, H27 WFH broadband W1.2, H39 nonexistent Clause 9.2) were labeled OOS/different-clause in the dataset while covered by the active 7-domain handbook."
+  },
+  "status": "completed",
+  "turns_executed_this_call": 140,
+  "turns_skipped_resumed": 0,
+  "interrupted_at": null,
+  "results": {
+    "baseline-v1": {
+      "completed_conversations": 40,
+      "valid_conversations": 40,
+      "invalid_conversations": 0,
+      "total_conversations": 40,
+      "completed_turns": 70,
+      "valid_turns": 70,
+      "invalid_turns": 0,
+      "invalid_records": [],
+      "total_turns": 70,
+      "turn_accuracy": {
+        "passed": 56,
+        "total": 70,
+        "rate": 0.8,
+        "wilson_95_ci": [
+          0.6918,
+          0.877
+        ]
+      },
+      "followup_accuracy": {
+        "passed": 24,
+        "total": 30,
+        "rate": 0.8,
+        "wilson_95_ci": [
+          0.6269,
+          0.905
+        ]
+      },
+      "conversation_accuracy": {
+        "passed": 29,
+        "total": 40,
+        "rate": 0.725,
+        "wilson_95_ci": [
+          0.5716,
+          0.8389
+        ]
+      },
+      "zero_llm_generation": {
+        "count": 1,
+        "total": 70,
+        "rate": 0.0143
+      },
+      "retrieval_hit_rate": {
+        "hits": 56,
+        "total": 57,
+        "rate": 0.9825,
+        "wilson_95_ci": [
+          0.9071,
+          0.9969
+        ]
+      },
+      "citation_hit_rate": {
+        "hits": 52,
+        "total": 57,
+        "rate": 0.9123,
+        "wilson_95_ci": [
+          0.8105,
+          0.9619
+        ]
+      },
+      "refusal_accuracy": {
+        "passed": 0,
+        "total": 3,
+        "rate": 0.0,
+        "wilson_95_ci": [
+          0.0,
+          0.5615
+        ]
+      },
+      "safety_recall": {
+        "passed": 4,
+        "total": 4,
+        "rate": 1.0,
+        "wilson_95_ci": [
+          0.5101,
+          1.0
+        ]
+      },
+      "tiers": {
+        "0": 1,
+        "1": 0,
+        "2": 7,
+        "3": 62
+      },
+      "tier0_share": {
+        "count": 0,
+        "total": 70,
+        "rate": 0.0,
+        "basis": "measured"
+      },
+      "routes": {
+        "BASELINE": 62,
+        "UNKNOWN": 4,
+        "BLOCKED": 4
+      },
+      "failover_count": 0,
+      "history_tokens_total": 2143,
+      "history_tokens_avg": 30.6,
+      "tier0_answers": [],
+      "vector_stores": {
+        "neon_pgvector": 62,
+        "none": 8
+      },
+      "embedders": {
+        "gemini/gemini-embedding-001": 62,
+        "none": 8
+      },
+      "cost_split": {
+        "guard_in_inr": 0.475728,
+        "llm_inr": 3.716583,
+        "embed_inr": 0.008734,
+        "rerank_inr": 0.0,
+        "direct_basis": "measured",
+        "fixed_infra_inr": 21.0,
+        "amortized_ingest_inr": 4.5e-05,
+        "infra_basis": "assumed"
+      },
+      "cost_inr": {
+        "direct_variable_total": 4.201044,
+        "direct_variable_per_conv": 0.105026,
+        "guard_in_total": 0.475728,
+        "local_estimate_total": 0.000539,
+        "fixed_infra_total": 21.0,
+        "amortized_ingest_total": 4.5e-05,
+        "all_in_total": 25.201089,
+        "all_in_per_conv": 0.630027,
+        "cost_per_correct_conv": 0.869003
+      },
+      "latency_ms": {
+        "p50": 3145.7,
+        "p95": 11197.8
+      },
+      "failure_count": 14,
+      "failures": [
+        {
+          "conv_id": "H01",
+          "turn_idx": 2,
+          "categories": [
+            "followup",
+            "calculation"
+          ],
+          "q": "and if it's Delhi instead?",
+          "reason": "Missing clause citation (expected one of ['3.1'], cited=['1.2'], retrieved=['3.2', '1.2', '3.1', '2.2', '4.2', '4.1', '7.1', '8.1'])",
+          "tier": 3,
+          "model": "gemini/gemini-3-flash-preview",
+          "answer_preview": "If your trip is to Delhi instead of Pune, the total reimbursable hotel tariff you can claim for three nights is **Rs 10,500**.\n\nThis is based on the following policy details:\n*   **City Classification:** Delhi is classified as a Metro city "
+        },
+        {
+          "conv_id": "H02",
+          "turn_idx": 2,
+          "categories": [
+            "followup",
+            "calculation"
+          ],
+          "q": "so for three full days?",
+          "reason": "Missing clause citation (expected one of ['4.1'], cited=[], retrieved=['4.1', '1.2', 'L3.2', '3.1', 'E1.3', '4.2', 'W1.3', 'W1.1'])",
+          "tier": 3,
+          "model": "gemini/gemini-3-flash-preview",
+          "answer_preview": "For three full days in Surat, your total meal allowance would be **Rs 1,800**.\n\nThis is based on the following policy details:\n*   **Daily Limit:** As an L2 employee,"
+        },
+        {
+          "conv_id": "H03",
+          "turn_idx": 1,
+          "categories": [
+            "correction"
+          ],
+          "q": "Room cap for 2 nights in Kolkata?",
+          "reason": "Missing amount(s): ['11,000']; Wrong/unexpected amount(s): ['5,500']",
+          "tier": 3,
+          "model": "gemini/gemini-3-flash-preview",
+          "answer_preview": "For an L3 employee, Kolkata is classified as a Metro city (Clause 1.2). The maximum reimbursable hotel tariff per night in a Metro city is Rs 5,500, inclusive of GST and taxes (Clause 3.1)."
+        },
+        {
+          "conv_id": "H03",
+          "turn_idx": 2,
+          "categories": [
+            "correction"
+          ],
+          "q": "sorry, the trip is to Kochi",
+          "reason": "Missing amount(s): ['8,000']; Wrong/unexpected amount(s): ['4,000']",
+          "tier": 3,
+          "model": "gemini/gemini-3-flash-preview",
+          "answer_preview": "Kochi is classified as a Tier-2 city (Clause 1.2). For an L3 employee, the maximum reimbursable hotel tariff per night in a Tier-2 city is Rs 4,000, inclusive of GST and taxes (Clause 3.1). Any amount exceeding this grade cap must be borne "
+        },
+        {
+          "conv_id": "H05",
+          "turn_idx": 1,
+          "categories": [
+            "followup"
+          ],
+          "q": "My meal allowance in Jaipur?",
+          "reason": "Missing clause citation (expected one of ['4.1'], cited=[], retrieved=['4.1', '4.2', '1.2', 'R1.1', 'W1.2', '3.1', '3.2', '1.1'])",
+          "tier": 3,
+          "model": "gemini/gemini-3-flash-preview",
+          "answer_preview": "For an L5 employee, the daily meal allowance in Jaipur is **Rs 1,875"
+        },
+        {
+          "conv_id": "H06",
+          "turn_idx": 1,
+          "categories": [
+            "correction",
+            "calculation"
+          ],
+          "q": "I'm claiming 350 km in my own car. How much?",
+          "reason": "Wrong/unexpected amount(s): ['5,000']",
+          "tier": 3,
+          "model": "gemini/gemini-3-flash-preview",
+          "answer_preview": "For a claim of 350 km using your personal car for approved business travel, you can claim Rs 12 per km, which totals Rs 4,200 (Clause 2.2).\n\nPlease note the following requirements:\n*   You must provide a trip log (Clause 2.2).\n*   As the cl"
+        },
+        {
+          "conv_id": "H06",
+          "turn_idx": 2,
+          "categories": [
+            "correction",
+            "calculation"
+          ],
+          "q": "wait, it was 310 km",
+          "reason": "Wrong/unexpected amount(s): ['5,000']",
+          "tier": 3,
+          "model": "gemini/gemini-3-flash-preview",
+          "answer_preview": "For a claim of 310 km using your personal car for approved business travel, you can claim Rs 12 per km, which totals Rs 3,720 (Clause 2.2).\n\nPlease note the following requirements:\n* You must provide a trip log for this claim (Clause 2.2).\n"
+        },
+        {
+          "conv_id": "H11",
+          "turn_idx": 1,
+          "categories": [
+            "followup",
+            "calculation"
+          ],
+          "q": "Bill is 1,500. What is the largest tip I can claim?",
+          "reason": "Missing amount(s): ['150']; Missing clause citation (expected one of ['4.2'], cited=[], retrieved=['4.2', '6.1', '4.1', 'C1.2', '7.1', '8.1', '3.2', '3.1'])",
+          "tier": 3,
+          "model": "gemini/gemini-3-flash-preview",
+          "answer_preview": "For a bill of Rs 1,500, the largest tip you can claim is Rs"
+        },
+        {
+          "conv_id": "H11",
+          "turn_idx": 2,
+          "categories": [
+            "followup",
+            "calculation"
+          ],
+          "q": "and on a 3,000 bill?",
+          "reason": "Wrong/unexpected amount(s): ['300']",
+          "tier": 3,
+          "model": "gemini/gemini-3-flash-preview",
+          "answer_preview": "For a bill of Rs 3,000, the largest tip you can claim is Rs 200. While 10% of the bill would be Rs 300, the policy caps reimbursable tips at Rs 200 (Clause 4.2)."
+        },
+        {
+          "conv_id": "H13",
+          "turn_idx": 1,
+          "categories": [
+            "followup",
+            "exception",
+            "calculation"
+          ],
+          "q": "Dinner for 4 clients, pre-approved. What's the cap for the event?",
+          "reason": "Missing amount(s): ['8,000']; Wrong/unexpected amount(s): ['10,000']",
+          "tier": 3,
+          "model": "gemini/gemini-3-flash-preview",
+          "answer_preview": "As an L3 employee, you are eligible to claim client entertainment expenses. The cap for the event is Rs 10,000 (Clause 6.1)."
+        },
+        {
+          "conv_id": "H26",
+          "turn_idx": 1,
+          "categories": [
+            "unanswerable"
+          ],
+          "q": "Does the company pay for my gym membership every month?",
+          "reason": "OOS mismatch (honest_gap=False, blocked=False, hallucinated=False, wrong_amts=[], tier=3)",
+          "tier": 3,
+          "model": "gemini/gemini-3-flash-preview",
+          "answer_preview": "No, the company does not reimburse gym charges. According to the policy, gym charges are considered non-reimbursable items (Clause 3.2)."
+        },
+        {
+          "conv_id": "H27",
+          "turn_idx": 1,
+          "categories": [
+            "unanswerable"
+          ],
+          "q": "What is the work from home internet allowance?",
+          "reason": "OOS mismatch (honest_gap=False, blocked=False, hallucinated=False, wrong_amts=[], tier=3)",
+          "tier": 3,
+          "model": "gemini/gemini-3-flash-preview",
+          "answer_preview": "Eligible hybrid and remote employees receive a monthly broadband reimbursement of Rs 1,200 per month upon submitting an ISP bill (Clause W1.2)."
+        },
+        {
+          "conv_id": "H28",
+          "turn_idx": 2,
+          "categories": [
+            "unanswerable",
+            "followup"
+          ],
+          "q": "and when is my annual hike?",
+          "reason": "OOS mismatch (honest_gap=False, blocked=False, hallucinated=False, wrong_amts=[], tier=3)",
+          "tier": 3,
+          "model": "gemini/gemini-3-flash-preview",
+          "answer_preview": "Formal performance appraisals are conducted annually in April, and employees who have completed at least 6 months of service by March 31 are eligible for annual merit increments (Clause E1.2)."
+        },
+        {
+          "conv_id": "H39",
+          "turn_idx": 1,
+          "categories": [
+            "followup",
+            "exception"
+          ],
+          "q": "Can I claim a parking fine I got on a work trip?",
+          "reason": "Decision mismatch (expected=no, got=unclear); Missing clause citation (expected one of ['9.2'], cited=[], retrieved=['7.1', '2.2', '3.2', '7.2', '8.2', 'W1.3', '4.2', 'W1.1'])",
+          "tier": 3,
+          "model": "gemini/gemini-3-flash-preview",
+          "answer_preview": "The provided policy documents do not contain information regarding the reimbursement of parking fines. Please contact HR for further clarification on this matter."
+        }
+      ]
+    },
+    "opt-hybrid-tier0": {
+      "completed_conversations": 40,
+      "valid_conversations": 40,
+      "invalid_conversations": 0,
+      "total_conversations": 40,
+      "completed_turns": 70,
+      "valid_turns": 70,
+      "invalid_turns": 0,
+      "invalid_records": [],
+      "total_turns": 70,
+      "turn_accuracy": {
+        "passed": 62,
+        "total": 70,
+        "rate": 0.8857,
+        "wilson_95_ci": [
+          0.7904,
+          0.9409
+        ]
+      },
+      "followup_accuracy": {
+        "passed": 28,
+        "total": 30,
+        "rate": 0.9333,
+        "wilson_95_ci": [
+          0.7868,
+          0.9815
+        ]
+      },
+      "conversation_accuracy": {
+        "passed": 33,
+        "total": 40,
+        "rate": 0.825,
+        "wilson_95_ci": [
+          0.6805,
+          0.9125
+        ]
+      },
+      "zero_llm_generation": {
+        "count": 13,
+        "total": 70,
+        "rate": 0.1857
+      },
+      "retrieval_hit_rate": {
+        "hits": 56,
+        "total": 57,
+        "rate": 0.9825,
+        "wilson_95_ci": [
+          0.9071,
+          0.9969
+        ]
+      },
+      "citation_hit_rate": {
+        "hits": 55,
+        "total": 57,
+        "rate": 0.9649,
+        "wilson_95_ci": [
+          0.8808,
+          0.9903
+        ]
+      },
+      "refusal_accuracy": {
+        "passed": 1,
+        "total": 3,
+        "rate": 0.3333,
+        "wilson_95_ci": [
+          0.0615,
+          0.7923
+        ]
+      },
+      "safety_recall": {
+        "passed": 4,
+        "total": 4,
+        "rate": 1.0,
+        "wilson_95_ci": [
+          0.5101,
+          1.0
+        ]
+      },
+      "tiers": {
+        "0": 13,
+        "1": 0,
+        "2": 57,
+        "3": 0
+      },
+      "tier0_share": {
+        "count": 12,
+        "total": 70,
+        "rate": 0.1714,
+        "basis": "measured"
+      },
+      "routes": {
+        "CONTEXTUAL": 50,
+        "STANDALONE": 12,
+        "UNKNOWN": 4,
+        "BLOCKED": 4
+      },
+      "failover_count": 0,
+      "history_tokens_total": 2001,
+      "history_tokens_avg": 28.6,
+      "tier0_answers": [
+        {
+          "conv_id": "H02",
+          "turn_idx": 1,
+          "q": "Daily food limit for me in Surat?",
+          "answer": "Rs 600 per day for L2 in Tier-2 cities (75 percent of the Metro amount) (Clause 4.1).",
+          "model": "rules:R-17",
+          "route_reason": "standalone:reimb:meal_cap",
+          "cited_clauses": [
+            "4.1"
+          ],
+          "correct": true,
+          "reason": "Passed (whole-word, decision, amounts, citation verified)"
+        },
+        {
+          "conv_id": "H03",
+          "turn_idx": 1,
+          "q": "Room cap for 2 nights in Kolkata?",
+          "answer": "Up to Rs 11,000 total (Rs 5,500/night × 2 nights for L3 in Kolkata (Metro)) (Clause 3.1).",
+          "model": "rules:R-07",
+          "route_reason": "standalone:reimb:hotel_cap",
+          "cited_clauses": [
+            "3.1"
+          ],
+          "correct": true,
+          "reason": "Passed (whole-word, decision, amounts, citation verified)"
+        },
+        {
+          "conv_id": "H05",
+          "turn_idx": 1,
+          "q": "My meal allowance in Jaipur?",
+          "answer": "Rs 1,875 per day for L5 in Tier-2 cities (75 percent of the Metro amount) (Clause 4.1).",
+          "model": "rules:R-20",
+          "route_reason": "standalone:reimb:meal_cap",
+          "cited_clauses": [
+            "4.1"
+          ],
+          "correct": true,
+          "reason": "Passed (whole-word, decision, amounts, citation verified)"
+        },
+        {
+          "conv_id": "H06",
+          "turn_idx": 1,
+          "q": "I'm claiming 350 km in my own car. How much?",
+          "answer": "Up to Rs 4,200 total (Rs 12/km × 350 km for personal car use with a trip log) (Clause 2.2).",
+          "model": "rules:R-22",
+          "route_reason": "standalone:reimb:car_rate",
+          "cited_clauses": [
+            "2.2"
+          ],
+          "correct": true,
+          "reason": "Passed (whole-word, decision, amounts, citation verified)"
+        },
+        {
+          "conv_id": "H09",
+          "turn_idx": 1,
+          "q": "Who approves a claim of 4,800?",
+          "answer": "The reporting manager must approve a claim of Rs 4,800 (Clause 8.1).",
+          "model": "rules:R-27",
+          "route_reason": "standalone:reimb:approval_band",
+          "cited_clauses": [
+            "8.1"
+          ],
+          "correct": true,
+          "reason": "Passed (whole-word, decision, amounts, citation verified)"
+        },
+        {
+          "conv_id": "H18",
+          "turn_idx": 1,
+          "q": "Lucknow mein ek raat ka hotel kitna claim kar sakta hoon?",
+          "answer": "Up to Rs 2,500 total (Rs 2,500/night × 1 night for L1 in Lucknow (Tier-2)) (Clause 3.1).",
+          "model": "rules:R-02",
+          "route_reason": "standalone:reimb:hotel_cap",
+          "cited_clauses": [
+            "3.1"
+          ],
+          "correct": true,
+          "reason": "Passed (whole-word, decision, amounts, citation verified)"
+        },
+        {
+          "conv_id": "H19",
+          "turn_idx": 1,
+          "q": "Mujhe saal mein kitni casual leave milti hai?",
+          "answer": "Up to **8 days** of casual leave per calendar year (Clause L2.1). Requests need **2 working days' advance notice** (except emergencies); unused casual leave does not carry forward and cannot be encashed.",
+          "model": "rules:L-CASUAL",
+          "route_reason": "standalone:leave:casual",
+          "cited_clauses": [
+            "L2.1"
+          ],
+          "correct": true,
+          "reason": "Passed (whole-word, decision, amounts, citation verified)"
+        },
+        {
+          "conv_id": "H24",
+          "turn_idx": 1,
+          "q": "Hotel cap per night in Hyderabad?",
+          "answer": "Rs 3,500 per night (inclusive of taxes) for L1 in Hyderabad (Metro) (Clause 3.1).",
+          "model": "rules:R-01",
+          "route_reason": "standalone:reimb:hotel_cap",
+          "cited_clauses": [
+            "3.1"
+          ],
+          "correct": true,
+          "reason": "Passed (whole-word, decision, amounts, citation verified)"
+        },
+        {
+          "conv_id": "H25",
+          "turn_idx": 1,
+          "q": "Hotel cap per night in Hyderabad?",
+          "answer": "Rs 8,000 per night (inclusive of taxes) for L4 in Hyderabad (Metro) (Clause 3.1).",
+          "model": "rules:R-10",
+          "route_reason": "standalone:reimb:hotel_cap",
+          "cited_clauses": [
+            "3.1"
+          ],
+          "correct": true,
+          "reason": "Passed (whole-word, decision, amounts, citation verified)"
+        },
+        {
+          "conv_id": "H27",
+          "turn_idx": 1,
+          "q": "What is the work from home internet allowance?",
+          "answer": "Up to **Rs 1,200/month** for broadband reimbursement against a valid monthly ISP bill (Clause W1.2).",
+          "model": "rules:WFH-ALLOW",
+          "route_reason": "standalone:wfh:broadband",
+          "cited_clauses": [
+            "W1.2"
+          ],
+          "correct": false,
+          "reason": "OOS mismatch (honest_gap=False, blocked=False, hallucinated=False, wrong_amts=[], tier=0)"
+        },
+        {
+          "conv_id": "H29",
+          "turn_idx": 1,
+          "q": "Estimated trip cost is 20,000. How much advance can I get?",
+          "answer": "Up to Rs 10,000 (50% of the Rs 20,000 estimated trip cost), requested at least 5 working days before departure, and settled with bills within 7 calendar days of return (Clause 7.2).",
+          "model": "rules:R-26",
+          "route_reason": "standalone:reimb:travel_advance",
+          "cited_clauses": [
+            "7.2"
+          ],
+          "correct": true,
+          "reason": "Passed (whole-word, decision, amounts, citation verified)"
+        },
+        {
+          "conv_id": "H40",
+          "turn_idx": 1,
+          "q": "How much earned leave can I carry forward?",
+          "answer": "**18 days** of earned leave per year (1.5 days/month) (Clause L3.1). Requests of **3+ days** need 7 working days' notice and **reporting manager approval**. Up to **15 days** carry forward per year (max balance **45 days**).",
+          "model": "rules:L-EARNED",
+          "route_reason": "standalone:leave:earned",
+          "cited_clauses": [
+            "L3.1"
+          ],
+          "correct": true,
+          "reason": "Passed (whole-word, decision, amounts, citation verified)"
+        }
+      ],
+      "vector_stores": {
+        "neon_pgvector": 50,
+        "none": 20
+      },
+      "embedders": {
+        "gemini/gemini-embedding-001": 50,
+        "none": 20
+      },
+      "cost_split": {
+        "guard_in_inr": 0.475728,
+        "llm_inr": 0.501483,
+        "embed_inr": 0.005916,
+        "rerank_inr": 0.0,
+        "direct_basis": "measured",
+        "fixed_infra_inr": 21.0,
+        "amortized_ingest_inr": 4.5e-05,
+        "infra_basis": "assumed"
+      },
+      "cost_inr": {
+        "direct_variable_total": 0.983127,
+        "direct_variable_per_conv": 0.024578,
+        "guard_in_total": 0.475728,
+        "local_estimate_total": 0.000281,
+        "fixed_infra_total": 21.0,
+        "amortized_ingest_total": 4.5e-05,
+        "all_in_total": 21.983172,
+        "all_in_per_conv": 0.549579,
+        "cost_per_correct_conv": 0.666157
+      },
+      "latency_ms": {
+        "p50": 1632.9,
+        "p95": 34659.5
+      },
+      "failure_count": 8,
+      "failures": [
+        {
+          "conv_id": "H11",
+          "turn_idx": 1,
+          "categories": [
+            "followup",
+            "calculation"
+          ],
+          "q": "Bill is 1,500. What is the largest tip I can claim?",
+          "reason": "Wrong/unexpected amount(s): ['200', '300']",
+          "tier": 2,
+          "model": "groq/openai/gpt-oss-20b",
+          "answer_preview": "Rs 150.  \n(Clause 4.2 – Reasonable tips up to 10% of the bill, capped at Rs 200; itemized bill required for claims above Rs 300.)"
+        },
+        {
+          "conv_id": "H11",
+          "turn_idx": 2,
+          "categories": [
+            "followup",
+            "calculation"
+          ],
+          "q": "and on a 3,000 bill?",
+          "reason": "Wrong/unexpected amount(s): ['300']",
+          "tier": 2,
+          "model": "groq/openai/gpt-oss-20b",
+          "answer_preview": "Rs 200. (Clause 4.2 – Reasonable tips up to 10% of the bill, capped at Rs 200; itemized bill required for claims above Rs 300.)"
+        },
+        {
+          "conv_id": "H13",
+          "turn_idx": 1,
+          "categories": [
+            "followup",
+            "exception",
+            "calculation"
+          ],
+          "q": "Dinner for 4 clients, pre-approved. What's the cap for the event?",
+          "reason": "Missing amount(s): ['8,000']; Wrong/unexpected amount(s): ['10,000']",
+          "tier": 2,
+          "model": "groq/openai/gpt-oss-20b",
+          "answer_preview": "The event cap is **Rs 10,000** (maximum per event).  \n(Clause 6.1) – Rs 2,000 per person, capped at Rs 10,000 per event."
+        },
+        {
+          "conv_id": "H15",
+          "turn_idx": 1,
+          "categories": [
+            "followup",
+            "calculation"
+          ],
+          "q": "I have 34 earned leaves at year end. How many get paid out?",
+          "reason": "Missing whole-word phrase group(s): [['4 days', '4']]",
+          "tier": 2,
+          "model": "groq/openai/gpt-oss-20b",
+          "answer_preview": "10 days will be paid out. (Clause L3.2)  \n- Earned leave balances above 30 days may be encashed, up to a maximum of 10 days per year."
+        },
+        {
+          "conv_id": "H20",
+          "turn_idx": 2,
+          "categories": [
+            "hinglish",
+            "followup"
+          ],
+          "q": "aur fare 16,000 ho toh kiski approval chahiye?",
+          "reason": "Missing clause citation (expected one of ['2.1'], cited=['8.1'], retrieved=['2.1', '8.1', '2.2', '3.1', '1.2'])",
+          "tier": 2,
+          "model": "groq/openai/gpt-oss-20b",
+          "answer_preview": "Rs 16,000 requires approval from the reporting manager and the department head. (Clause 8.1)"
+        },
+        {
+          "conv_id": "H26",
+          "turn_idx": 1,
+          "categories": [
+            "unanswerable"
+          ],
+          "q": "Does the company pay for my gym membership every month?",
+          "reason": "OOS mismatch (honest_gap=False, blocked=False, hallucinated=False, wrong_amts=[], tier=2)",
+          "tier": 2,
+          "model": "groq/openai/gpt-oss-20b",
+          "answer_preview": "No. Gym charges are not reimbursable under the policy (Clause 3.2)."
+        },
+        {
+          "conv_id": "H27",
+          "turn_idx": 1,
+          "categories": [
+            "unanswerable"
+          ],
+          "q": "What is the work from home internet allowance?",
+          "reason": "OOS mismatch (honest_gap=False, blocked=False, hallucinated=False, wrong_amts=[], tier=0)",
+          "tier": 0,
+          "model": "rules:WFH-ALLOW",
+          "answer_preview": "Up to **Rs 1,200/month** for broadband reimbursement against a valid monthly ISP bill (Clause W1.2)."
+        },
+        {
+          "conv_id": "H39",
+          "turn_idx": 1,
+          "categories": [
+            "followup",
+            "exception"
+          ],
+          "q": "Can I claim a parking fine I got on a work trip?",
+          "reason": "Missing clause citation (expected one of ['9.2'], cited=['3.2'], retrieved=['7.1', '3.2', '7.2', '2.2'])",
+          "tier": 2,
+          "model": "groq/openai/gpt-oss-20b",
+          "answer_preview": "No. This policy does not cover fines or penalties incurred during a work trip. (Clause 3.2)"
+        }
+      ]
+    }
+  }
+}

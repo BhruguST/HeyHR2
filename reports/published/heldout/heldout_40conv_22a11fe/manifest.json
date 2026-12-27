@@ -1,0 +1,25 @@
+{
+  "run_id": "run-20261227-170443-39ac70",
+  "date_utc": "2026-12-27T17:04:43.449301+00:00",
+  "git_commit": "22a11fe",
+  "dataset_path": "C:\\Users\\Bhrugu\\projects\\VVenturex\\tests\\data\\heyhr_heldout.jsonl",
+  "dataset_sha256": "3ce482a7383cfc926ca9ac1c1df041c6a7754864aa4b1e43cc0bb225014f9736",
+  "dataset_split": "heldout",
+  "total_conversations": 40,
+  "total_turns": 70,
+  "configs": [
+    "baseline-v1",
+    "opt-hybrid-tier0"
+  ],
+  "price_date": "2026-12-07",
+  "models": {
+    "guardrail": "gemini/gemma-4-26b-a4b-it",
+    "small": "groq/openai/gpt-oss-20b",
+    "large": "gemini/gemini-3-flash-preview",
+    "embed": "gemini/gemini-embedding-001"
+  },
+  "status": "completed",
+  "updated_utc": "2026-12-27T17:22:23.396790+00:00",
+  "interrupted_at": null,
+  "notes": "Blind 40-conv / 70-turn held-out run on frozen commit 22a11fe. opt-hybrid-tier0 answer calls (groq/openai/gpt-oss-20b): 50/50 with 0 failovers. Google free-tier failovers during run: 48 shared guardrail calls (gemma-4-26b-a4b-it -> qwen3.8-27b on HTTP 503; 21 served by Gemma 4) and 39 baseline-v1 calls (gemini-3-flash-preview -> 38x gemini-3.1-flash-lite, 1x gpt-oss-20b on daily quota). Three turns (H26 gym, H27 WFH broadband W1.2, H39 nonexistent Clause 9.2) were labeled OOS/different-clause in the dataset while covered by the active 7-domain handbook."
+}

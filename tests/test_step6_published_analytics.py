@@ -154,37 +154,43 @@ def test_admin_analytics_and_live_check_endpoints(tmp_path: Path, monkeypatch):
 
 def test_real_published_runs_load_cleanly():
     """Verify the real reports/published/ tree loads cleanly with accurate splits,
-    zero-failover live model counts, per-category stats, and real savings projections.
+    measured live model counts, per-category stats, and real savings projections.
     """
     data = published_analytics.load_published_analytics()
     held_ids = {r["id"]: r for r in data["heldout_runs"]}
 
-    assert "unseen_23conv_65f5eff" in held_ids
+    assert "heldout_40conv_22a11fe" in held_ids
+    assert "unseen_23conv_65f5eff" not in held_ids
     assert "unseen_23conv_e58a1a5" not in held_ids
     assert data["development_runs"] == []
-    h = held_ids["unseen_23conv_65f5eff"]
-    assert h["split"] == "heldout" and h["git_commit"] == "65f5eff"
-    assert h["baseline"]["turn_accuracy"]["passed"] == 30
-    assert h["live"]["turn_accuracy"]["passed"] == 38
-    assert h["baseline"]["conversation_accuracy"]["passed"] == 15
-    assert h["live"]["conversation_accuracy"]["passed"] == 20
+    h = held_ids["heldout_40conv_22a11fe"]
+    assert h["split"] == "heldout" and h["git_commit"] == "22a11fe"
+    assert h["total_conversations"] == 40 and h["total_turns"] == 70
+    assert h["baseline"]["turn_accuracy"]["passed"] == 56
+    assert h["live"]["turn_accuracy"]["passed"] == 62
+    assert h["baseline"]["followup_accuracy"]["passed"] == 24
+    assert h["live"]["followup_accuracy"]["passed"] == 28
+    assert h["baseline"]["conversation_accuracy"]["passed"] == 29
+    assert h["live"]["conversation_accuracy"]["passed"] == 33
     assert h["live"]["safety_recall"]["rate"] == 1.0
-    assert h["live"]["refusal_accuracy"]["rate"] == 1.0
-    assert h["live"]["failover_count"] == 0
     assert h["live"]["tier0_share"]["count"] == 12
     assert len(h["live"]["tier0_answers"]) == 12
-    assert h["live"]["gen_models"].get("groq/openai/gpt-oss-20b") == 23
-    assert h["savings"]["direct_savings_pct"] == 76.83
-    assert h["savings"]["llm_savings_pct"] == 90.21
-    assert h["savings"]["embed_savings_pct"] == 40.54
-    assert h["savings"]["cost_per_correct_conv_savings_pct"] == 35.38
-    assert h["savings"]["turn_accuracy_delta_pp"] == 19.51
-    assert h["savings"]["conversation_accuracy_delta_pp"] == 21.74
+    assert h["live"]["gen_models"].get("groq/openai/gpt-oss-20b") == 50
+    assert h["live"]["screen_models"].get("gemini/gemma-4-26b-a4b-it") == 21
+    assert h["live"]["screen_models"].get("groq/qwen/qwen3.8-27b") == 48
+    assert h["savings"]["direct_savings_pct"] == 76.6
+    assert h["savings"]["llm_savings_pct"] == 86.51
+    assert h["savings"]["embed_savings_pct"] == 32.26
+    assert h["savings"]["cost_per_correct_conv_savings_pct"] == 23.34
+    assert h["savings"]["turn_accuracy_delta_pp"] == 8.57
+    assert h["savings"]["conversation_accuracy_delta_pp"] == 10.0
     assert [s["monthly_queries"] for s in h["scale_projections"]] == [10000, 50000, 200000]
     cats = {c["category"]: c for c in h["live"]["by_category"]}
-    assert len(cats) >= 8
-    assert cats["safety"]["passed"] == 3 and cats["safety"]["total"] == 3
-    assert cats["unanswerable"]["passed"] == 3 and cats["unanswerable"]["total"] == 3
+    assert len(cats) == 15
+    assert cats["safety"]["passed"] == 4 and cats["safety"]["total"] == 4
+    assert cats["security"]["passed"] == 5 and cats["security"]["total"] == 5
+    assert cats["correction"]["passed"] == 4 and cats["correction"]["total"] == 4
+    assert "notes" in h and "0 failovers" in h["notes"]
 
     # Ensure Run Live Check UI button was removed and charts + employee bill filter exist
     html = (Path(__file__).resolve().parents[1] / "src" / "hrassist" / "web" / "index.html").read_text(encoding="utf-8")
@@ -192,5 +198,6 @@ def test_real_published_runs_load_cleanly():
     assert "liveCheckWrap" not in html
     assert "analyticsChartsGrid" in html
     assert "adminBillsEmployeeFilter" in html
+    assert "Baseline 120b" not in html
 
 

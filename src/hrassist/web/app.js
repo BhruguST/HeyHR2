@@ -2691,6 +2691,9 @@ function _renderPublishedRunCard(run) {
   const gmStr = l && l.gen_models && Object.keys(l.gen_models).length
     ? Object.entries(l.gen_models).map(([k, v]) => `${k}: ${v}`).join(", ")
     : "";
+  const smStr = l && l.screen_models && Object.keys(l.screen_models).length
+    ? Object.entries(l.screen_models).map(([k, v]) => `${k}: ${v}`).join(", ")
+    : "";
   const directSavCell = sav.direct_savings_pct !== null && sav.direct_savings_pct !== undefined
     ? `${_fmtOptPct(sav.direct_savings_pct, 1)} saved`
     : (b ? "not measured" : "single-config run");
@@ -2765,6 +2768,7 @@ function _renderPublishedRunCard(run) {
             Models: small=${escapeHtml(models.small || "not measured")}, large=${escapeHtml(models.large || "not measured")}, guard=${escapeHtml(models.guardrail || "not measured")}, embed=${escapeHtml(models.embed || "not measured")} · Vector store: ${escapeHtml(vsStr)}
           </div>
           ${gmStr ? `<div class="cell-sub" style="margin-top:2px">Observed live generation models: ${escapeHtml(gmStr)}</div>` : ""}
+          ${smStr ? `<div class="cell-sub" style="margin-top:2px">Observed screening models: ${escapeHtml(smStr)}</div>` : ""}
           ${run.notes ? `<div class="cell-sub" style="margin-top:4px; color:var(--text-secondary)">${escapeHtml(run.notes)}</div>` : ""}
         </div>
       </div>
@@ -3081,9 +3085,9 @@ function _buildParetoFrontierSvg(b, l, sav, models) {
       <text x="${padL + 6}" y="${padT + 14}" fill="var(--emerald)" font-size="9.5" font-weight="600">↖ Optimal Frontier (Higher Accuracy, Lower Cost)</text>
       <line x1="${bx.toFixed(1)}" y1="${by.toFixed(1)}" x2="${(lx + dxOff).toFixed(1)}" y2="${(ly + dyOff).toFixed(1)}" stroke="var(--emerald)" stroke-width="2" stroke-dasharray="5 3" marker-end="url(#paretoArrow)" />
       <circle cx="${bx.toFixed(1)}" cy="${by.toFixed(1)}" r="7" fill="var(--color-info)" stroke="var(--surface)" stroke-width="2" />
-      <text x="${Math.min(W - padR - 102, bx - 8).toFixed(1)}" y="${(by + 19).toFixed(1)}" text-anchor="middle" fill="var(--text-secondary)" font-size="9.5" font-weight="600">Baseline ${baseTag} (${bAcc.toFixed(1)}% · ₹${bCost.toFixed(4)})</text>
+      <text x="${Math.min(W - padR - 118, Math.max(padL + 118, bx - 8)).toFixed(1)}" y="${(by + 19).toFixed(1)}" text-anchor="middle" fill="var(--text-secondary)" font-size="9.5" font-weight="600">Baseline ${baseTag} (${bAcc.toFixed(1)}% · ₹${bCost.toFixed(4)})</text>
       <circle cx="${lx.toFixed(1)}" cy="${ly.toFixed(1)}" r="8" fill="var(--color-accent)" stroke="var(--surface)" stroke-width="2" />
-      <text x="${Math.max(padL + 124, lx + 14).toFixed(1)}" y="${Math.max(padT + 28, ly - 10).toFixed(1)}" text-anchor="middle" fill="var(--text)" font-size="9.8" font-weight="700">${liveTag} (${lAcc.toFixed(1)}% · ₹${lCost.toFixed(4)})</text>
+      <text x="${Math.min(W - padR - 134, Math.max(padL + 134, lx + 14)).toFixed(1)}" y="${Math.max(padT + 28, ly - 10).toFixed(1)}" text-anchor="middle" fill="var(--text)" font-size="9.8" font-weight="700">${liveTag} (${lAcc.toFixed(1)}% · ₹${lCost.toFixed(4)})</text>
       <text x="${(padL + plotW / 2).toFixed(1)}" y="${H - 6}" text-anchor="middle" fill="var(--emerald)" font-size="10" font-family="var(--mono)" font-weight="600">${Number(deltaAcc) >= 0 ? "+" : ""}${deltaAcc} pp turn acc · -${savPct}% direct API cost${escapeHtml(cpcSav)}</text>
     </svg>`;
 }
