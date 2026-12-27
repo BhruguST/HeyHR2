@@ -108,10 +108,11 @@ def test_rate_limit_failover_succeeds_and_reports_backup_model(monkeypatch):
     rt = cloud_app.CloudRuntime()
 
     attempted: list[str] = []
+    small_m = cloud_app.config.resolve_model("small")
 
     def _fake_complete_once(model, system, user, **kw):
         attempted.append(model)
-        if model == "groq/openai/gpt-oss-20b":
+        if model == small_m:
             raise RuntimeError("429 rate_limit_exceeded requests per day (RPD)")
         return ("Rs 2,500 per night for L2 in Pune (Clause 3.1).", 140, 15)
 
@@ -124,8 +125,8 @@ def test_rate_limit_failover_succeeds_and_reports_backup_model(monkeypatch):
         assert not r.get("offline_mode")
         assert r["failover_used"] is True
         assert "backup model" in (r.get("failover_notice") or "").lower()
-        assert r["model"] != "groq/openai/gpt-oss-20b"
-        assert len(attempted) >= 2 and attempted[0] == "groq/openai/gpt-oss-20b"
+        assert r["model"] != small_m
+        assert len(attempted) >= 2 and attempted[0] == small_m
         assert "2,500" in r["answer"]
 
 

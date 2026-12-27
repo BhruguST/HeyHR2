@@ -44,7 +44,7 @@ _LEAD_DEPENDS_RE = re.compile(r"^\s*(?:it\s+depends|depends|partially|conditiona
 
 _NEGATION_DECISION_RE = re.compile(
     r"\b(?:"
-    r"not\s+(?:reimburs\w*|permitted|allowed|eligible|covered|applicable|required|needed|necessary|mandatory)|"
+    r"not\s+(?:be\s+)?(?:reimburs\w*|permitted|allowed|eligible|covered|applicable|required|needed|necessary|mandatory)|"
     r"cannot\s+(?:claim|be\s+reimburs\w*|be\s+carried|be\s+encashed|keep|accept|take|book|expense)|"
     r"can'?t\s+(?:claim|be\s+reimburs\w*|keep|accept|take|book|expense)|"
     r"never\s+(?:reimburs\w*|permitted|allowed|covered)|"
@@ -57,7 +57,7 @@ _NEGATION_DECISION_RE = re.compile(
 _AFFIRM_DECISION_RE = re.compile(
     r"\b(?:"
     r"yes\b|haan\b|"
-    r"(?<!not\s)(?<!never\s)(?:is|are)\s+(?:reimburs\w*|permitted|allowed|eligible|covered|required|mandatory)|"
+    r"(?<!not\s)(?<!never\s)(?:is|are|would\s+be)\s+(?:reimburs\w*|permitted|allowed|eligible|covered|required|mandatory)|"
     r"(?<!not\s)(?<!never\s)(?:may|can)\s+(?:claim|book|take|receive|avail|request|encash|work\s+from\s+home)|"
     r"certificate\s+is\s+(?:required|mandatory)|requires?\s+(?:a\s+)?(?:registered\s+)?medical|"
     r"prior\s+(?:reporting\s+manager|department\s+head)\s+approval\s+is\s+required"
@@ -209,8 +209,18 @@ def contains_whole_phrase(text: str, phrase: str) -> bool:
 
     # Multi-word or alphabetic phrase: treat spaces and hyphens equivalently across BOTH phrase and text
     # so "department head" matches "department‑head" / "department-head" and vice versa.
+    # For single alphabetic root words of length >= 5 (e.g. "forfeit", "approve", "encash"), also match
+    # standard regular English inflections (forfeited/forfeits/forfeiting) while keeping short words
+    # ("no", "yes", "L1", "cap") 100% exact-boundary.
     parts = [re.escape(w) for w in re.split(r"[\s\-]+", pl) if w]
-    body = r"[\s\-]+".join(parts)
+    if len(parts) == 1 and pl.isalpha() and len(pl) >= 5:
+        if pl.endswith("e"):
+            stem = re.escape(pl[:-1])
+            body = rf"(?:{parts[0]}(?:s|d)?|{stem}(?:ed|ing))"
+        else:
+            body = rf"{parts[0]}(?:s|es|ed|ing)?"
+    else:
+        body = r"[\s\-]+".join(parts)
     rx = re.compile(rf"(?<![A-Za-z0-9]){body}(?![A-Za-z0-9])", re.I)
     return bool(rx.search(hay))
 
@@ -299,6 +309,113 @@ def detect_decision(answer: str, *, question: str = "") -> str:
     return "unclear"
 
 
+def _extract_question_input_amounts(question: str) -> list[float]:
+    """Extract currency amounts from the user's question, including bare cost figures (e.g. 'costing 18,000')."""
+    out = list(extract_currency_amounts(question))
+    clean = strip_clause_refs(question)
+    # Bare comma-grouped numbers (e.g. '18,000') or numbers after cost/bill/claim words (excluding km/days/nights/years)
+    for m in re.finditer(
+        r"\b(?:cost(?:s|ing)?|worth|bill|claim|expense|estimate(?:d)?|spend|spent|paid|fare|tariff|price)\s+"
+        r"(?:is\s+|of\s+|around\s+|about\s+)?(\d{1,3}(?:,\d{2,3})+|\d{3,7})(?:\.(\d{1,2}))?"
+        r"(?!\s*(?:nights?|days?|km|kms|kilomet(?:er|re)s?|months?|weeks?|years?|hours?|%|percent|people|guests?))\b",
+        clean,
+        re.I,
+    ):
+        val = _parse_num_str(m.group(1), m.group(2))
+        if not (1990 <= val <= 2099 and "," not in m.group(1)):
+            out.append(val)
+    for m in re.finditer(
+        r"\b(\d{1,3}(?:,\d{2,3})+)(?:\.(\d{1,2}))?(?!\s*(?:km|kms|kilomet(?:er|re)s?|nights?|days?|months?|weeks?|years?))\b",
+        clean,
+        re.I,
+    ):
+        out.append(_parse_num_str(m.group(1), m.group(2)))
+    return out
+
+
+def _is_verified_math_component(
+    amt: float,
+    exp_list: list[float],
+    answer: str,
+    question: str,
+) -> bool:
+    """Return True ONLY when `amt` is a mathematically exact step deriving an expected amount in `exp_list`.
+
+    Accepts ONLY:
+      1. Exact unit-rate factor: `amt * k == exp` where `amt` is written as a unit rate or multiplication
+         factor and integer `k >= 2` appears in the question or answer (e.g. Rs 12/km × 180 km = Rs 2,160,
+         4 nights × Rs 2,500/night = Rs 10,000).
+      2. Exact percentage base: `amt * (pct / 100) == exp` where `pct%` is explicitly stated in the answer
+         (e.g. 75% of Rs 1,800 = Rs 1,350; 50% of Rs 18,000 = Rs 9,000).
+      3. Exact binding-cap per-unit rate: `amt` is written as `per person/night/day` and `amt * k > exp`
+         for an integer count `k >= 2` in the question while the answer explicitly states the binding cap
+         (e.g. 7 guests × Rs 2,000/person = Rs 14,000, capped at Rs 10,000).
+
+    NEVER accepts unrelated caps (e.g. other grade/tier rates, stale/previous amounts, or wrong arithmetic).
+    """
+    if amt <= 0 or not exp_list:
+        return False
+    norm_ans = strip_clause_refs(answer)
+    norm_q = strip_clause_refs(question)
+
+    amt_int_s = str(int(amt)) if float(amt).is_integer() else str(amt)
+    amt_comma_s = f"{int(amt):,}" if float(amt).is_integer() else f"{amt:,.2f}"
+    amt_pat = "(?:" + "|".join(re.escape(v) for v in sorted({amt_int_s, amt_comma_s}, key=len, reverse=True)) + ")"
+
+    # Collect positive integer multipliers k >= 2 from question + answer (excluding years and clause digits)
+    q_counts = {
+        int(x) for x in re.findall(r"(?<![0-9.,])\b([2-9]|[1-9]\d{1,3})\b(?![0-9.,])", norm_q)
+        if not (1990 <= int(x) <= 2099)
+    }
+    ans_counts = {
+        int(x) for x in re.findall(r"(?<![0-9.,])\b([2-9]|[1-9]\d{1,3})\b(?![0-9.,])", norm_ans)
+        if not (1990 <= int(x) <= 2099)
+    }
+    all_counts = q_counts | ans_counts
+
+    # Check if `amt` appears in answer as a unit rate (/km, per km, /night, per night, /day, /person) or inside ×/* math
+    has_unit_or_mul = bool(
+        re.search(
+            rf"(?:₹|Rs\.?|INR)\s*{amt_pat}\s*(?:/\s*(?:km|kilomet(?:er|re)|night|day|person|head|guest|month)|"
+            rf"per\s+(?:km|kilomet(?:er|re)|night|day|person|head|guest|month)|[×x\*])"
+            rf"|[×x\*]\s*(?:₹|Rs\.?|INR)?\s*{amt_pat}\b",
+            norm_ans,
+            re.I,
+        )
+    )
+    has_per_unit = bool(
+        re.search(
+            rf"(?:₹|Rs\.?|INR)\s*{amt_pat}\s*(?:/\s*(?:person|head|guest|night|day|km)|per\s+(?:person|head|guest|night|day|km))\b",
+            norm_ans,
+            re.I,
+        )
+    )
+
+    # 1. Exact multiplication factor: amt * k == exp
+    if has_unit_or_mul:
+        for ea in exp_list:
+            for k in all_counts:
+                if abs(amt * k - ea) <= 1e-2:
+                    return True
+
+    # 2. Exact percentage base: amt * (pct / 100) == exp when pct% explicitly appears in answer
+    pcts = [float(p) for p in re.findall(r"\b(\d{1,2}(?:\.\d+)?)\s*(?:%|percent\b)", norm_ans, re.I)]
+    for pct in pcts:
+        if 0 < pct < 100:
+            for ea in exp_list:
+                if abs(amt * (pct / 100.0) - ea) <= 1.0:
+                    return True
+
+    # 3. Binding-cap per-unit rate: q has count k >= 2, amt is per-unit rate, amt * k > exp, answer mentions cap/ceiling
+    if has_per_unit and q_counts and re.search(r"\b(?:cap(?:ped)?|ceiling|maximum|max\b|limit)\b", norm_ans, re.I):
+        for ea in exp_list:
+            for k in q_counts:
+                if k >= 2 and amt < ea and (amt * k) > ea:
+                    return True
+
+    return False
+
+
 def check_amounts(
     answer: str,
     question: str,
@@ -310,9 +427,10 @@ def check_amounts(
       1. Every amount in `expected_amounts` MUST appear in `answer`.
       2. NO amount in `forbidden_amounts` may appear in `answer`.
       3. When `expected_amounts` is provided, ANY unexplained/wrong currency amount in `answer`
-         that is not in `expected_amounts`, `allowed_amounts`, or `question_amounts` (or an exact
-         excess difference `|q_amt - exp_amt|` when excess phrasing is present) FAILS the check,
-         even if the right amount also appears.
+         that is not in `expected_amounts`, `allowed_amounts`, `question_amounts`, an exact
+         excess difference `|q_amt - exp_amt|` (with excess phrasing), or a mathematically verified
+         derivation component (`unit_rate * k == exp`, `pct% of base == exp`, or binding-cap unit rate)
+         FAILS the check, even if the right amount also appears.
 
     Returns `(ok, answer_amounts, missing_expected, wrong_extra)`.
     """
@@ -321,7 +439,7 @@ def check_amounts(
     exp_list = [float(x) for x in (expected_amounts or [])]
     allow_list = [float(x) for x in (allowed_amounts or [])]
     forb_list = [float(x) for x in (forbidden_amounts or [])]
-    q_amts = extract_currency_amounts(question)
+    q_amts = _extract_question_input_amounts(question)
 
     def _near(val: float, pool: list[float]) -> bool:
         return any(abs(val - p) <= 1e-2 for p in pool)
@@ -353,7 +471,8 @@ def check_amounts(
                         permitted.append(diff)
         for a in ans_amts:
             if not _near(a, permitted) and not _near(a, wrong_extra):
-                wrong_extra.append(a)
+                if not _is_verified_math_component(a, exp_list, answer, question):
+                    wrong_extra.append(a)
 
     ok = (len(missing) == 0) and (len(wrong_extra) == 0)
     return ok, ans_amts, missing, wrong_extra

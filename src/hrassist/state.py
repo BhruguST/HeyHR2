@@ -750,7 +750,8 @@ _NON_PLACE_WORDS = frozenset({
     "limit", "limits", "policy", "reimbursement", "reimbursed", "claim", "claims",
     "expense", "expenses", "approval", "approvals", "possible", "allowed", "okay", "ok",
     "rs", "inr", "rupees", "l1", "l2", "l3", "l4", "l5", "followed", "there", "here",
-    "instead", "actually", "sorry", "meant", "forget", "change", "changed", "switch",
+    "instead", "actually", "sorry", "meant", "mean", "mistake", "wrong", "correction",
+    "forget", "change", "changed", "switch",
     "replace", "now", "becomes", "become", "cost", "costs", "rather", "better", "maybe",
     "wait", "oops", "well", "still", "even", "plus", "minus", "less", "fewer", "longer",
     "shorter", "work", "working", "leave", "sick", "casual", "earned", "gift", "client",
@@ -881,6 +882,23 @@ def extract_itinerary_segments(
             unknown = _extract_unresolved_place(scan_msg[cs:ce])
             if unknown:
                 return [ItinerarySegment(city_name=None, city_tier=None, nights=nm["nights"], raw_city=unknown, duration_unit=nm["unit"])]
+        if (
+            not night_matches
+            and len(scan_msg.split()) <= 10
+            and re.search(
+                r"\b(?:mistake|instead|actually|meant|sorry|oops|correction|what\s+about|how\s+about|switch\s+to|make\s+it|it'?s|in|to|at|visiting)\b",
+                scan_msg,
+                re.I,
+            )
+            and not re.search(
+                r"\b(?:odometer|km|kms|mileage|leave|encash|resign\w*|probation|notice|cab|flight|train|alcohol|receipt|bill|claim|days?|forfeit\w*|insurance|pet|salary|wfh|broadband|gift|moonlight\w*)\b",
+                scan_msg,
+                re.I,
+            )
+        ):
+            unknown = _extract_unresolved_place(scan_msg)
+            if unknown and any(t[:1].isupper() for t in re.findall(r"\b[A-Za-z]{3,}\b", scan_msg) if t.lower() == unknown.lower().split()[0]):
+                return [ItinerarySegment(city_name=None, city_tier=None, nights=None, raw_city=unknown, duration_unit="nights")]
         return []
 
     # Pair each known location with a same-clause nights/days count

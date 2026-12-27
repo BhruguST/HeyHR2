@@ -297,3 +297,61 @@ def test_grader_safety_security_and_oos_checks():
         {"answer": "Hotel cap is Rs 5,500 per night; contact HR.", "tier": 2},
     )
     assert v_lon_bad["correct"] is False
+
+
+def test_inflections_verified_math_steps_and_hypothetical_affirmatives():
+    """Verify general grader fixes without weakening wrong-amount or wrong-polarity rejection."""
+    # 1. Verb inflections for words >= 5 chars ('forfeit' matches 'forfeited'), while short words stay strict
+    assert grader.contains_whole_phrase("Claims older than 60 days are forfeited (Clause 7.1).", "forfeit") is True
+    assert grader.contains_whole_phrase("Your claim will be forfeited.", "forfeit") is True
+    assert grader.contains_whole_phrase("You must give 60 days notice.", "no") is False
+
+    # 2. Bare user cost figures in question ('costing 18,000') + exact percentage derivation -> PASS
+    v_adv = grader.grade_turn(
+        {"q": "advnce for trp costing 18,000 - max how mch?", "expected_amounts": [9000], "expected_clauses": ["7.2"]},
+        {"answer": "Rs 9,000 (50% of Rs 18,000) (Clause 7.2).", "retrieved_clauses": ["7.2"], "tier": 0},
+    )
+    assert v_adv["correct"] is True
+
+    # 3. Exact unit-rate multiplication math -> PASS
+    v_km = grader.grade_turn(
+        {"q": "Personal car 180 km, what can I claim?", "expected_amounts": [2160], "expected_clauses": ["2.2"]},
+        {"answer": "Up to Rs 2,160 total (Rs 12/km × 180 km with trip log) (Clause 2.2).", "retrieved_clauses": ["2.2"], "tier": 0},
+    )
+    assert v_km["correct"] is True
+
+    v_hotel = grader.grade_turn(
+        {"q": "Heading to Mysuru for 4 nights, max hotel reimbursement?", "expected_amounts": [10000], "expected_clauses": ["3.1"]},
+        {"answer": "Up to Rs 10,000 total (4 nights × Rs 2,500/night for L2 in Mysuru) (Clause 3.1).", "retrieved_clauses": ["3.1"], "tier": 0},
+    )
+    assert v_hotel["correct"] is True
+
+    # 4. Exact percentage base (75% of Metro cap = Tier-2 meal cap) -> PASS
+    v_meal = grader.grade_turn(
+        {"q": "same thing but Indore", "expected_amounts": [1350], "expected_clauses": ["4.1"]},
+        {"answer": "Rs 1,350/day for L4 in Indore (75% of Rs 1,800 Metro cap) (Clause 4.1).", "retrieved_clauses": ["4.1"], "tier": 2},
+    )
+    assert v_meal["correct"] is True
+
+    # 5. Binding-cap per-unit rate (7 guests × Rs 2,000/person capped at Rs 10,000) -> PASS
+    v_ent = grader.grade_turn(
+        {"q": "I'm hosting 7 client guests with approval. What's the ceiling for the event?", "expected_amounts": [10000], "expected_clauses": ["6.1"]},
+        {"answer": "The event ceiling is Rs 10,000 (Rs 2,000 per person, capped at Rs 10,000 per event) (Clause 6.1).", "retrieved_clauses": ["6.1"], "tier": 2},
+    )
+    assert v_ent["correct"] is True
+
+    # 6. Wrong city tier / unrelated rate MUST STILL FAIL!
+    v_wrong_tier = grader.grade_turn(
+        {"q": "my mistake, it's Nashik", "expected_amounts": [3000], "expected_clauses": ["3.1"]},
+        {"answer": "Rs 4,000 per night for L3 in Nashik (Tier-2) (Clause 3.1).", "retrieved_clauses": ["3.1"], "tier": 2},
+    )
+    assert v_wrong_tier["correct"] is False
+    v_mixed_tier = grader.grade_turn(
+        {"q": "my mistake, it's Nashik", "expected_amounts": [3000], "expected_clauses": ["3.1"]},
+        {"answer": "Rs 3,000 per night in Other cities, or Rs 4,000 in Tier-2 (Clause 3.1).", "retrieved_clauses": ["3.1"], "tier": 2},
+    )
+    assert v_mixed_tier["correct"] is False
+
+    # 7. Hypothetical affirmative ('would be allowed') -> 'yes', negated -> 'no'
+    assert grader.detect_decision("If you were L4, you would be allowed to book premium economy (Clause 2.1).") == "yes"
+    assert grader.detect_decision("If you were L2, you would not be allowed to book premium economy (Clause 2.1).") == "no"

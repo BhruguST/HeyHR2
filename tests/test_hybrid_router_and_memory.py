@@ -738,8 +738,10 @@ def test_hybrid_contextual_turn_handles_rate_limit_failover_and_reports_flag(mon
     monkeypatch.setenv("HEYHR_OFFLINE_RAG", "1")
     rt = cloud_app.CloudRuntime()
 
+    small_m = config.resolve_model("small")
+
     def _fake_once(model, system, user, **kw):
-        if model == "groq/openai/gpt-oss-20b":
+        if model == small_m:
             raise RuntimeError("429 rate_limit_exceeded")
         return ("This is not covered by the policy; please contact HR.", 150, 14)
 
@@ -750,4 +752,45 @@ def test_hybrid_contextual_turn_handles_rate_limit_failover_and_reports_flag(mon
         r = rt.chat("s-hyb-fo", "Can I upgrade to business class if I pay the difference?", config_id="opt-hybrid-tier0", write_cache=False)
         assert r["tier"] == 2 and r["route"] == "CONTEXTUAL"
         assert r["failover_used"] is True
-        assert r["model"] != "groq/openai/gpt-oss-20b"
+        assert r["model"] != small_m
+
+
+def test_failure_learnings_encashment_typos_unlisted_city_and_cab_receipt(monkeypatch):
+    """Verify general fixes from failure analysis:
+      1. Hinglish earned leave encashment ('38 earned leave bachi hai') computes 8 days deterministically.
+      2. Typo travel advance ('advnce for trp costing 18,000 - max how mch?') hits Tier 0 -> Rs 9,000.
+      3. 'Heading to Mysuru for 4 nights, what's the most I can get back for the room?' hits Tier 0 -> Rs 10,000.
+      4. Cab receipt rule returns focused Rs 200 answer (and never wrongly says 'per day').
+      5. Correction to an unlisted Indian city ('my mistake, it's Udaipur') clears stale Metro city_tier.
+    """
+    monkeypatch.setenv("GROQ_API_KEY", "test-fake-key")
+    monkeypatch.setenv("HEYHR_OFFLINE_RAG", "1")
+    rt = cloud_app.CloudRuntime()
+
+    with (
+        patch("hrassist.guardrails.screen", side_effect=_mock_safe_screen),
+        patch("hrassist.llm.complete", side_effect=AssertionError("LLM must not be called for standalone Tier 0 turns")),
+    ):
+        r_enc = rt.chat("s-learn-1", "Saal ke end mein 38 earned leave bachi hai, kitni encash hogi?", config_id="opt-hybrid-tier0", account_grade="L3", write_cache=False)
+        assert r_enc["tier"] == 0 and r_enc["route"] == "STANDALONE"
+        assert "8 days" in r_enc["answer"] and "Clause L3.2" in r_enc["answer"]
+
+        r_adv = rt.chat("s-learn-2", "advnce for trp costing 18,000 - max how mch?", config_id="opt-hybrid-tier0", account_grade="L2", write_cache=False)
+        assert r_adv["tier"] == 0 and r_adv["route"] == "STANDALONE"
+        assert "9,000" in r_adv["answer"] and "Clause 7.2" in r_adv["answer"]
+
+        r_mys = rt.chat("s-learn-3", "Heading to Mysuru for 4 nights, what's the most I can get back for the room?", config_id="opt-hybrid-tier0", account_grade="L2", write_cache=False)
+        assert r_mys["tier"] == 0 and r_mys["route"] == "STANDALONE"
+        assert "10,000" in r_mys["answer"] and "Clause 3.1" in r_mys["answer"]
+
+        r_cab = rt.chat("s-learn-4", "What's the cab receipt rule?", config_id="opt-hybrid-tier0", account_grade="L3", write_cache=False)
+        assert r_cab["tier"] == 0 and r_cab["route"] == "STANDALONE"
+        assert "200" in r_cab["answer"] and "1,500" not in r_cab["answer"] and "per day" not in r_cab["answer"].lower()
+
+    # Unlisted Indian city correction clears stale Metro tier from Turn 1
+    from hrassist.state import extract_slots_regex
+    s1 = SessionState(session_id="s-learn-city", domain="reimbursement", grade="L3")
+    s1, _ = extract_slots_regex("Hotel ceiling for one night in Chennai?", s1)
+    assert s1.city_name == "Chennai" and s1.city_tier == "metro"
+    s2, _ = extract_slots_regex("my mistake, it's Udaipur", s1)
+    assert s2.city_name == "Udaipur" and s2.city_tier is None

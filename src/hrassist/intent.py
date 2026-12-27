@@ -15,7 +15,7 @@ _WORD_TOKEN_RE = re.compile(r"[A-Za-z]+")
 # Core HR & query vocabulary (supplements dynamic tokens from active policy chunks).
 _CORE_HR_VOCAB: frozenset[str] = frozenset({
     "how", "many", "much", "back", "carry", "forward", "night", "nights", "day", "days",
-    "month", "months", "year", "years", "week", "weeks",
+    "month", "months", "year", "years", "week", "weeks", "trip", "trips",
     "hotel", "stay", "lodging", "accommodation", "meal", "meals", "food", "dinner", "lunch",
     "leave", "leaves", "casual", "sick", "earned", "privilege", "maternity", "paternity", "parental",
     "encash", "encashment", "medical", "certificate", "practitioner",
@@ -1448,11 +1448,19 @@ def compute_verified_figures(
             f"Earned {lr.earned.days_per_year}d/yr max balance {lr.earned.max_accumulated_balance}d (Clause {lr.earned.source_clause}), "
             f"Encashment >{lr.encashment.min_balance_threshold_days}d up to {lr.encashment.max_encash_days_per_year}d/yr (Clause {lr.encashment.source_clause})."
         )
-        m_d = re.search(r"\b(\d{1,3})\s*(?:earned\s+|leave\s+|consecutive\s+|working\s+)?days?\b", low)
+        m_d = re.search(
+            r"\b(\d{1,3})\s*(?:working\s+|consecutive\s+|calendar\s+|earned\s+|privilege\s+|casual\s+|sick\s+|paid\s+|unused\s+|leave\s+){0,3}(?:days?|din|dino|leaves?|chutti(?:yan)?)\b"
+            r"|\bbalance\s+(?:of\s+)?(\d{1,3})\b",
+            low,
+        )
         if m_d and "encash" in (low + " " + recent_domain_context_blob(recent_turns, "leave")):
-            d_val = int(m_d.group(1))
+            d_val = int(m_d.group(1) or m_d.group(2))
             elig = min(max(0, d_val - lr.encashment.min_balance_threshold_days), lr.encashment.max_encash_days_per_year)
-            lines.append(f"Encashment calculation for {d_val} days: eligible = {elig} days (Clause {lr.encashment.source_clause})")
+            lines.append(
+                f"Encashment calculation for {d_val} days: excess above {lr.encashment.min_balance_threshold_days} days = "
+                f"{max(0, d_val - lr.encashment.min_balance_threshold_days)} days, capped at {lr.encashment.max_encash_days_per_year} days/yr -> "
+                f"eligible = {elig} days (Clause {lr.encashment.source_clause})"
+            )
 
     elif dom == "relocation" and chunks:
         blob = " ".join(c.get("text", "") for c in chunks)

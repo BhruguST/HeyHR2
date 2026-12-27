@@ -810,15 +810,34 @@ class RulesEngine:
                 return None
             if any(w in low for w in ("cab", "taxi", "auto", "uber", "ola", "metro", "conveyance", "approv", "above", "limit", "receipt")):
                 r = self.rules.conveyance
-                receipt_part = (
-                    f", and receipts are required for every ride above Rs {r.receipt_required_above:,}"
-                    if r.receipt_required_above
-                    else ""
+                asks_receipt_only = (
+                    "receipt" in low
+                    and not any(w in low for w in ("approv", "manager", "limit", "cap", "above", "exceed"))
                 )
-                ans = (
-                    f"Cab rides above Rs {r.cab_manager_approval_above:,} per day need manager approval"
-                    f"{receipt_part} (Clause {r.source_clause})."
+                asks_approval_only = (
+                    any(w in low for w in ("approv", "manager"))
+                    and "receipt" not in low
                 )
+                if asks_receipt_only and r.receipt_required_above:
+                    ans = (
+                        f"Receipts are required for any single cab or local conveyance ride above "
+                        f"Rs {r.receipt_required_above:,} (Clause {r.source_clause})."
+                    )
+                elif asks_approval_only:
+                    ans = (
+                        f"Single cab rides exceeding Rs {r.cab_manager_approval_above:,} require "
+                        f"reporting manager approval (Clause {r.source_clause})."
+                    )
+                else:
+                    receipt_part = (
+                        f"Receipts are required for single rides above Rs {r.receipt_required_above:,}, and "
+                        if r.receipt_required_above
+                        else ""
+                    )
+                    ans = (
+                        f"{receipt_part}single cab rides exceeding Rs {r.cab_manager_approval_above:,} require "
+                        f"reporting manager approval (Clause {r.source_clause})."
+                    )
                 return RuleMatch(rule_id=r.rule_id, source_clause=r.source_clause, answer=ans)
 
         # 7. Client entertainment eligibility, approver, documents & cap (ask_type-aware!)
