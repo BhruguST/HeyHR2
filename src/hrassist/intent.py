@@ -72,6 +72,7 @@ _PROTECTED_WORDS: frozenset[str] = frozenset({
     "pto", "refund", "refunds", "rs", "rule", "set", "spa", "stolen", "stressed", "tax",
     "tds", "tip", "tips", "tired", "uber", "usa", "uk", "uae", "vpn", "wfa", "wfh", "wifi",
     "cancel", "canceled", "cancelled", "cancellation", "confused", "worried", "upset",
+    "resigned", "resigning", "odometer", "mileage", "costing", "planned",
     # Hinglish function, query & common conversational words (never typo-rewritten)
     "ab", "abhi", "agar", "alag", "apna", "apne", "apni", "aur", "baad", "bacha", "bachi",
     "banega", "bas", "bata", "batado", "bataiye", "batao", "beemar", "bhai", "bhi", "bimaar",
@@ -288,7 +289,8 @@ _YES_NO_RE = re.compile(
     r"lagta\s+hai\s+kya|hoti\s+hai\s*\??$|hota\s+hai\s+kya|hoga\s+kya|hogi\s+kya|milega\s+kya|milta\s+hai\s+kya|"
     r"chalega\s+kya|padega\s+kya|chahiye\s+kya|allowed\s+hai\s+kya|rakh\s+sakt[aei]|claim\s+kar\s+sakt[aei]|le\s+sakt[aei]|"
     r"kya\s+(?:main|mein|hum|yeh|ye|unused|casual|sick|earned|international|alcohol|medical|hotel|cab|food|gift)\b|"
-    r"eligible\s+for\s+[\w\s]+\?)\b",
+    r"eligible\s+for\s+[\w\s]+\?)\b"
+    r"|\b(?:allowed|permitted|eligible|possible|chalega|chalta\s+hai|theek\s+hai)\s*\??\s*$",
     re.I,
 )
 
@@ -1419,7 +1421,20 @@ def compute_verified_figures(
                 required.append(ctot)
                 fallback_parts.append(f"Personal car reimbursement is Rs {ctot:,} (Rs {rate}/km × {km:g} km, Clause {rs.train_and_car.source_clause}).")
 
-        if amount is not None and rs.approval_chain:
+        if amount is not None and rs.advance and rs.advance.max_percent and (cat == "advance" or "advance" in low):
+            adv_amt = int(round(amount * rs.advance.max_percent / 100.0))
+            allowed.add(adv_amt)
+            lines.append(
+                f"Travel advance cap ({rs.advance.max_percent}% of Rs {amount:,.0f}): up to Rs {adv_amt:,} "
+                f"(Clause {rs.advance.source_clause})"
+            )
+            if cat == "advance" and allow_amount_fallback:
+                required.append(adv_amt)
+                fallback_parts.append(
+                    f"Up to Rs {adv_amt:,} ({rs.advance.max_percent}% of Rs {amount:,.0f}, Clause {rs.advance.source_clause})."
+                )
+
+        if amount is not None and rs.approval_chain and cat != "advance":
             for band in rs.approval_chain:
                 if band.min_inr <= amount <= band.max_inr:
                     lines.append(f"Approval band for Rs {amount:,.0f}: {band.approvers} (Clause {band.source_clause})")

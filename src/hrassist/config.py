@@ -19,8 +19,8 @@ if os.environ.get("GOOGLE_API_KEY") and not os.environ.get("GEMINI_API_KEY"):
 if os.environ.get("NVIDIA_API_KEY") and not os.environ.get("NVIDIA_NIM_API_KEY"):
     os.environ["NVIDIA_NIM_API_KEY"] = os.environ["NVIDIA_API_KEY"]
 
-DATABASE_URL = os.environ.get("DATABASE_URL", "postgresql://hr:hr@localhost:5432/hr")
-REDIS_URL = os.environ.get("REDIS_URL", "redis://localhost:6379/0")
+DATABASE_URL = os.environ.get("DATABASE_URL", "postgresql://hr:hr@localhost:5433/hr")
+REDIS_URL = os.environ.get("REDIS_URL", "redis://localhost:6380/0")
 
 LARGE_MODEL = os.environ.get("LARGE_MODEL", "groq/openai/gpt-oss-120b")
 SMALL_MODEL = os.environ.get("SMALL_MODEL", "groq/openai/gpt-oss-20b")

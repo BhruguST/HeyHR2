@@ -1,7 +1,11 @@
 .env
+.env.*
+!.env.example
 .venv/
 .vercel/
 data/*.db
+*.sqlite
+*.sqlite3
 __pycache__/
 *.pyc
 .pytest_cache/

@@ -1481,6 +1481,7 @@ class NeonPersistenceStore:
                     SELECT
                         COUNT(DISTINCT session_id) AS sessions_count,
                         COUNT(*) AS total_turns,
+                        COALESCE(SUM(CASE WHEN tier = 0 AND model LIKE 'rules:%%' THEN 1 ELSE 0 END), 0) AS tier0_turns,
                         COALESCE(SUM(in_tokens), 0) AS llm_in_tokens,
                         COALESCE(SUM(out_tokens), 0) AS llm_out_tokens,
                         COALESCE(SUM(direct_variable_inr), 0) AS direct_variable_inr,
@@ -1523,6 +1524,7 @@ class NeonPersistenceStore:
                         SELECT
                             COUNT(DISTINCT session_id) AS sessions_count,
                             COUNT(*) AS total_turns,
+                            COALESCE(SUM(CASE WHEN tier = 0 AND model LIKE 'rules:%' THEN 1 ELSE 0 END), 0) AS tier0_turns,
                             COALESCE(SUM(in_tokens), 0) AS llm_in_tokens,
                             COALESCE(SUM(out_tokens), 0) AS llm_out_tokens,
                             COALESCE(SUM(direct_variable_inr), 0) AS direct_variable_inr,
@@ -1575,18 +1577,37 @@ class NeonPersistenceStore:
             }
             for r in sess_rows
         ]
+        total_turns = int(tot.get("total_turns") or 0)
+        tier0_turns = int(tot.get("tier0_turns") or 0)
+        direct_tot = float(tot.get("direct_variable_inr") or 0.0)
+        fixed_tot = float(tot.get("fixed_infra_inr") or 0.0)
+        ingest_tot = float(tot.get("amortized_ingest_inr") or 0.0)
         return {
             "source": self._backend,
             "sessions_count": int(tot.get("sessions_count") or 0),
-            "total_turns": int(tot.get("total_turns") or 0),
+            "total_turns": total_turns,
+            "tier0_share": {
+                "count": tier0_turns,
+                "total": total_turns,
+                "rate": round(tier0_turns / total_turns, 4) if total_turns > 0 else None,
+                "basis": "measured" if total_turns > 0 else "not measured",
+            },
+            "cost_split": {
+                "direct_total_inr": round(direct_tot, 6),
+                "direct_basis": "measured" if total_turns > 0 else "not measured",
+                "fixed_infra_inr": round(fixed_tot, 6),
+                "amortized_ingest_inr": round(ingest_tot, 6),
+                "infra_basis": "assumed",
+            },
             "totals": {
-                "direct_variable_inr": float(tot.get("direct_variable_inr") or 0.0),
+                "direct_variable_inr": direct_tot,
                 "local_estimate_inr": float(tot.get("local_estimate_inr") or 0.0),
-                "fixed_infra_inr": float(tot.get("fixed_infra_inr") or 0.0),
-                "amortized_ingest_inr": float(tot.get("amortized_ingest_inr") or 0.0),
+                "fixed_infra_inr": fixed_tot,
+                "amortized_ingest_inr": ingest_tot,
                 "all_in_inr": float(tot.get("all_in_inr") or 0.0),
                 "llm_in_tokens": int(tot.get("llm_in_tokens") or 0),
                 "llm_out_tokens": int(tot.get("llm_out_tokens") or 0),
+                "tier0_turns": tier0_turns,
             },
             "sessions": sessions_clean,
         }

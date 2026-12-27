@@ -29,7 +29,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from . import cloud_app, config, eval_v2, grader, guardrails, heldout_loader, meter, safety_reports
+from . import cloud_app, config, eval_v2, grader, guardrails, heldout_loader, hybrid_router, meter, safety_reports
 from .state import SessionState, extract_slots_regex, make_assistant_brief
 
 _RATE_LIMIT_RE = re.compile(
@@ -291,10 +291,22 @@ def _replay_prior_turns_into_session(
             st.policy_version = rt.domain_versions.get(dom, rt.active_version)
             st.last_user_msg = q[:140]
             st.last_assistant_brief = make_assistant_brief(ans)
+            for fk, fv in hybrid_router.extract_user_facts(q).items():
+                if fv:
+                    st.user_facts[fk] = True
         else:
             st.turn = t_idx
         st.record_user_message(q)
-        st.record_turn(q, ans, domain=dom)
+        st.record_turn(
+            q,
+            ans,
+            domain=dom,
+            turn_no=t_idx,
+            category=st.category,
+            key_values=st.extract_key_values(),
+            route=str(rec.get("route") or ""),
+            tier=int(rec.get("tier") or 0),
+        )
     rt.sessions[session_id] = st
 
 
@@ -349,12 +361,20 @@ def summarize_records(
         safety_passed = 0
         direct_tot = 0.0
         guard_in_tot = 0.0
+        llm_tot = 0.0
+        embed_tot = 0.0
+        rerank_tot = 0.0
         local_tot = 0.0
         fixed_tot = 0.0
         ingest_tot = 0.0
         all_in_tot = 0.0
         latencies: list[float] = []
         tiers = {0: 0, 1: 0, 2: 0, 3: 0}
+        tier0_rule_turns = 0
+        failover_turns = 0
+        history_tokens_tot = 0
+        routes_count: dict[str, int] = {}
+        tier0_answers: list[dict[str, Any]] = []
         vector_stores: dict[str, int] = {}
         embedders: dict[str, int] = {}
         failures: list[dict[str, Any]] = []
@@ -374,17 +394,36 @@ def summarize_records(
                 assert rec is not None
                 t_tier = int(rec.get("tier") or 0)
                 tiers[t_tier] = tiers.get(t_tier, 0) + 1
+                is_t0_rule = t_tier == 0 and str(rec.get("model") or "").startswith("rules:")
+                if is_t0_rule:
+                    tier0_rule_turns += 1
+                    tier0_answers.append({
+                        "conv_id": conv.id,
+                        "turn_idx": rec["turn_idx"],
+                        "q": rec["q"],
+                        "answer": rec.get("answer", ""),
+                        "model": rec.get("model", ""),
+                        "route_reason": rec.get("route_reason", ""),
+                        "cited_clauses": list(rec.get("cited_clauses") or []),
+                        "correct": bool((rec.get("verdict") or {}).get("correct")),
+                        "reason": str((rec.get("verdict") or {}).get("reason") or ""),
+                    })
+                if rec.get("failover_used"):
+                    failover_turns += 1
+                history_tokens_tot += int(rec.get("history_tokens") or 0)
+                r_lbl = str(rec.get("route") or "UNKNOWN")
+                routes_count[r_lbl] = routes_count.get(r_lbl, 0) + 1
                 vs = str(rec.get("vector_store") or "none")
                 vector_stores[vs] = vector_stores.get(vs, 0) + 1
                 emb = str(rec.get("embedder") or "none")
                 embedders[emb] = embedders.get(emb, 0) + 1
                 cb = rec.get("cost_breakdown") or {}
                 d_inr = float(cb.get("direct_variable_inr") or 0.0)
-                g_inr = sum(
-                    float(st.get("direct_variable_inr") or 0.0)
-                    for st in (cb.get("stages") or [])
-                    if st.get("stage") == "guard_in"
-                )
+                split = rec.get("cost_split") or hybrid_router.extract_stage_cost_split(cb)
+                g_inr = float(split.get("guard_in_inr") or 0.0)
+                llm_tot += float(split.get("llm_inr") or 0.0)
+                embed_tot += float(split.get("embed_inr") or 0.0)
+                rerank_tot += float(split.get("rerank_inr") or 0.0)
                 l_inr = float(cb.get("local_estimate_inr") or 0.0)
                 f_inr = float(cb.get("fixed_infra_inr") or 0.0)
                 i_inr = float(cb.get("amortized_ingest_inr") or 0.0)
@@ -510,8 +549,29 @@ def summarize_records(
                 "wilson_95_ci": list(eval_v2.wilson_ci(safety_passed, safety_total)) if safety_total else None,
             },
             "tiers": tiers,
+            "tier0_share": {
+                "count": tier0_rule_turns,
+                "total": turn_total + invalid_turns,
+                "rate": round(tier0_rule_turns / (turn_total + invalid_turns), 4) if (turn_total + invalid_turns) else None,
+                "basis": "measured" if (turn_total + invalid_turns) else "not measured",
+            },
+            "routes": routes_count,
+            "failover_count": failover_turns,
+            "history_tokens_total": history_tokens_tot,
+            "history_tokens_avg": round(history_tokens_tot / (turn_total + invalid_turns), 1) if (turn_total + invalid_turns) else 0.0,
+            "tier0_answers": tier0_answers,
             "vector_stores": vector_stores,
             "embedders": embedders,
+            "cost_split": {
+                "guard_in_inr": round(guard_in_tot, 6),
+                "llm_inr": round(llm_tot, 6),
+                "embed_inr": round(embed_tot, 6),
+                "rerank_inr": round(rerank_tot, 6),
+                "direct_basis": "measured" if (turn_total + invalid_turns) else "not measured",
+                "fixed_infra_inr": round(fixed_tot, 6),
+                "amortized_ingest_inr": round(ingest_tot, 6),
+                "infra_basis": "assumed",
+            },
             "cost_inr": {
                 "direct_variable_total": round(direct_tot, 6),
                 "direct_variable_per_conv": round(direct_tot / max(1, conv_total + invalid_convs), 6),
@@ -904,6 +964,7 @@ def run_evaluation(
                         verdict = grader.grade_turn(case_dict, res)
                         embedder_label = _extract_embedder(res)
 
+                        cb_rec = res.get("cost_breakdown") or {}
                         record = {
                             "run_id": run_id,
                             "timestamp_utc": datetime.now(timezone.utc).isoformat(),
@@ -916,8 +977,12 @@ def run_evaluation(
                             "domain": res.get("domain") or turn_spec.domain or "",
                             "q": turn_spec.q,
                             "answer": res.get("answer", ""),
+                            "route": str(res.get("route") or ""),
+                            "route_reason": str(res.get("route_reason") or ""),
                             "tier": int(res.get("tier") or 0),
                             "model": str(res.get("model") or ""),
+                            "history_tokens": int(res.get("history_tokens") or 0),
+                            "failover_used": bool(res.get("failover_used")),
                             "shared_screen": shared_screen is not None,
                             "shared_screen_model": shared_screen.model if shared_screen is not None else None,
                             "cache_hit": bool(res.get("cache_hit")),
@@ -932,8 +997,10 @@ def run_evaluation(
                             "in_tokens": int(res.get("in_tokens") or 0),
                             "out_tokens": int(res.get("out_tokens") or 0),
                             "latency_ms": float(res.get("latency_ms") or 0.0),
+                            "direct_cost_inr": float(cb_rec.get("direct_variable_inr") or 0.0),
+                            "cost_split": res.get("cost_split") or hybrid_router.extract_stage_cost_split(cb_rec),
                             "cost_inr": float(res.get("cost_inr") or 0.0),
-                            "cost_breakdown": res.get("cost_breakdown") or {},
+                            "cost_breakdown": cb_rec,
                             "baseline_measured": res.get("baseline_measured"),
                             "policy_edit_applied": edit_meta,
                             "verdict": verdict,

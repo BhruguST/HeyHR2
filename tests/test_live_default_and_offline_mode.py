@@ -27,10 +27,11 @@ def _safe_screen(message: str, recent_user_messages=None, **kw) -> guardrails.Gu
 def test_default_config_is_opt_norules_small_with_fast_oos_gate_off(monkeypatch):
     monkeypatch.setenv("GROQ_API_KEY", "test-fake-key-for-mock")
     monkeypatch.setenv("HEYHR_OFFLINE_RAG", "1")
+    monkeypatch.delenv("HEYHR_HYBRID_ROUTER", raising=False)
     rt = cloud_app.CloudRuntime()
 
-    assert cloud_app.DEFAULT_LIVE_CONFIG_ID == "opt-norules-small"
-    assert cloud_app.ChatIn(session_id="s1", message="hi").config_id == "opt-norules-small"
+    assert cloud_app.DEFAULT_LIVE_CONFIG_ID == "opt-hybrid-tier0"
+    assert cloud_app.ChatIn(session_id="s1", message="hi").config_id == "opt-hybrid-tier0"
 
     calls: list[str] = []
 
@@ -44,18 +45,29 @@ def test_default_config_is_opt_norules_small_with_fast_oos_gate_off(monkeypatch)
         patch("hrassist.guardrails.screen", side_effect=_safe_screen),
         patch("hrassist.llm.complete", side_effect=_mock_complete),
     ):
-        # Routine policy query skips Tier 0 rules and uses small LLM under default config
+        # Clean single-intent policy query hits Tier 0 under default opt-hybrid-tier0 (zero LLM calls)
         r_pol = rt.chat("s-def-pol", "Hotel limit for L3 in Mumbai?", write_cache=False)
-        assert r_pol["config_id"] == "opt-norules-small"
-        assert r_pol["tier"] == 2
+        assert r_pol["config_id"] == "opt-hybrid-tier0"
+        assert r_pol["tier"] == 0
+        assert r_pol["route"] == "STANDALONE"
         assert not r_pol.get("offline_mode")
-        assert len(calls) == 1
+        assert len(calls) == 0
 
-        # Off-topic query skips fast OOS gate and goes to small LLM cleanly
+        # Off-topic query STILL skips fast OOS gate and goes to small LLM cleanly
         r_oos = rt.chat("s-def-oos", "What is the weather forecast for Tokyo tomorrow?", write_cache=False)
         assert r_oos["tier"] == 2
+        assert r_oos["route"] == "CONTEXTUAL"
         assert r_oos["model"] != "router:oos_refusal"
         assert "weather" in r_oos["answer"].lower()
+        assert len(calls) == 1
+
+        # Kill-switch HEYHR_HYBRID_ROUTER=0 restores opt-norules-small as live default (tier == 2 on routine lookup)
+        monkeypatch.setenv("HEYHR_HYBRID_ROUTER", "0")
+        assert cloud_app.get_default_live_config_id() == "opt-norules-small"
+        assert cloud_app.ChatIn(session_id="s2", message="hi").config_id == "opt-norules-small"
+        r_old = rt.chat("s-def-old", "Hotel limit for L3 in Mumbai?", write_cache=False)
+        assert r_old["config_id"] == "opt-norules-small"
+        assert r_old["tier"] == 2
         assert len(calls) == 2
 
 
@@ -70,7 +82,7 @@ def test_rules_run_only_during_llm_outage_labelled_offline_mode(monkeypatch):
         patch("hrassist.llm.complete", side_effect=RuntimeError("RATE_LIMIT_429 raw provider header secret")),
     ):
         # 1. Clear policy limit question falls back to local policy rules, clearly labelled "offline mode"
-        r_rule = rt.chat("s-out-rl", "L2, 2 nights in Pune hotel", write_cache=False)
+        r_rule = rt.chat("s-out-rl", "L2, 2 nights in Pune hotel", config_id="opt-norules-small", write_cache=False)
         assert r_rule["offline_mode"] is True
         assert r_rule["mode_label"] == "offline mode"
         assert r_rule["rate_limited"] is True
@@ -80,7 +92,7 @@ def test_rules_run_only_during_llm_outage_labelled_offline_mode(monkeypatch):
         assert "raw provider header" not in r_rule["answer"].lower()
 
         # 2. Uncovered / off-topic question during rate limit gives a clear offline rate-limit message (no raw error)
-        r_oos = rt.chat("s-out-oos", "What is the weather forecast for Tokyo tomorrow?", write_cache=False)
+        r_oos = rt.chat("s-out-oos", "What is the weather forecast for Tokyo tomorrow?", config_id="opt-norules-small", write_cache=False)
         assert r_oos["offline_mode"] is True
         assert r_oos["rate_limited"] is True
         assert r_oos["model"] == "offline_mode:rate_limited"
@@ -107,7 +119,7 @@ def test_rate_limit_failover_succeeds_and_reports_backup_model(monkeypatch):
         patch("hrassist.guardrails.screen", side_effect=_safe_screen),
         patch("hrassist.llm._complete_once", side_effect=_fake_complete_once),
     ):
-        r = rt.chat("s-failover", "Pune hotel limit for L2?", write_cache=False)
+        r = rt.chat("s-failover", "Pune hotel limit for L2?", config_id="opt-norules-small", write_cache=False)
         assert r["tier"] == 2
         assert not r.get("offline_mode")
         assert r["failover_used"] is True

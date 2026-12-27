@@ -14,9 +14,9 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from . import config, eval_v2, heldout_loader, meter
+from . import config, eval_v2, heldout_loader, hybrid_router, meter
 
-DEFAULT_LIVE_CONFIG_ID = "opt-norules-small"
+DEFAULT_LIVE_CONFIG_ID = hybrid_router.HYBRID_CONFIG_ID
 PUBLISHED_ROOT = config.ROOT / "reports" / "published"
 DEV_DIR = PUBLISHED_ROOT / "development"
 HELDOUT_DIR = PUBLISHED_ROOT / "heldout"
@@ -128,6 +128,62 @@ def _category_accuracy_from_turns(turns_path: Path, config_id: str) -> list[dict
     return out
 
 
+def _cost_split_and_tier0_from_turns(turns_path: Path, config_id: str) -> tuple[dict[str, Any], dict[str, Any], int]:
+    """Compute measured Tier 0 share, direct cost split (guard/llm/embed), and failover count from turns.jsonl."""
+    if not turns_path.exists():
+        return (
+            {"count": 0, "total": 0, "rate": None, "basis": "not measured"},
+            {"guard_in_inr": None, "llm_inr": None, "embed_inr": None, "rerank_inr": None, "direct_basis": "not measured", "infra_basis": "assumed"},
+            0,
+        )
+    tot = 0
+    t0_rules = 0
+    failovers = 0
+    g_tot = 0.0
+    l_tot = 0.0
+    e_tot = 0.0
+    rr_tot = 0.0
+    saw_stages = False
+    for ln in turns_path.read_text(encoding="utf-8").splitlines():
+        s = ln.strip()
+        if not s:
+            continue
+        try:
+            rec = json.loads(s)
+        except Exception:
+            continue
+        if str(rec.get("config_id")) != config_id or rec.get("invalid"):
+            continue
+        tot += 1
+        if int(rec.get("tier") or 0) == 0 and str(rec.get("model") or "").startswith("rules:"):
+            t0_rules += 1
+        if rec.get("failover_used"):
+            failovers += 1
+        cb = rec.get("cost_breakdown") or {}
+        if cb.get("stages") or rec.get("cost_split"):
+            saw_stages = True
+            sp = rec.get("cost_split") or hybrid_router.extract_stage_cost_split(cb)
+            g_tot += float(sp.get("guard_in_inr") or 0.0)
+            l_tot += float(sp.get("llm_inr") or 0.0)
+            e_tot += float(sp.get("embed_inr") or 0.0)
+            rr_tot += float(sp.get("rerank_inr") or 0.0)
+    tier0_share = {
+        "count": t0_rules,
+        "total": tot,
+        "rate": round(t0_rules / tot, 4) if tot > 0 else None,
+        "basis": "measured" if tot > 0 else "not measured",
+    }
+    cost_split = {
+        "guard_in_inr": round(g_tot, 6) if saw_stages else None,
+        "llm_inr": round(l_tot, 6) if saw_stages else None,
+        "embed_inr": round(e_tot, 6) if saw_stages else None,
+        "rerank_inr": round(rr_tot, 6) if saw_stages else None,
+        "direct_basis": "measured" if saw_stages else "not measured",
+        "infra_basis": "assumed",
+    }
+    return tier0_share, cost_split, failovers
+
+
 def _zero_llm_from_summary(cfg_sum: dict[str, Any]) -> dict[str, Any]:
     if isinstance(cfg_sum.get("zero_llm_generation"), dict):
         zl = cfg_sum["zero_llm_generation"]
@@ -206,7 +262,7 @@ def load_run_directory(run_dir: Path, split_folder: str) -> dict[str, Any] | Non
     # Identify baseline config and primary live config cleanly
     base_cid = "baseline-v1" if "baseline-v1" in results else None
     live_cid = None
-    for cand in (DEFAULT_LIVE_CONFIG_ID, "opt-norules-small", "opt-7-final", "opt-norules-large"):
+    for cand in (hybrid_router.get_default_live_config_id(), "opt-hybrid-tier0", "opt-norules-small", "opt-7-final", "opt-norules-large"):
         if cand in results:
             live_cid = cand
             break
@@ -237,6 +293,21 @@ def load_run_directory(run_dir: Path, split_folder: str) -> dict[str, Any] | Non
         lat = r.get("latency_ms") or {}
         gen_models, screen_models = _model_counts_from_turns(turns_path, cid)
         by_category = _category_accuracy_from_turns(turns_path, cid)
+        t0_from_turns, split_from_turns, failovers_from_turns = _cost_split_and_tier0_from_turns(turns_path, cid)
+        tier0_share = r.get("tier0_share") if isinstance(r.get("tier0_share"), dict) else t0_from_turns
+        if tier0_share.get("total", 0) == 0 and completed_turns > 0:
+            t0_cnt = int((r.get("tiers") or {}).get("0", (r.get("tiers") or {}).get(0, 0)) or 0)
+            tier0_share = {
+                "count": t0_cnt,
+                "total": completed_turns,
+                "rate": round(t0_cnt / completed_turns, 4),
+                "basis": "measured",
+            }
+        cost_split = dict(r.get("cost_split") or split_from_turns)
+        cost_split.setdefault("fixed_infra_inr", round(float(cost.get("fixed_infra_total") or 0.0), 6))
+        cost_split.setdefault("amortized_ingest_inr", round(ingest_tot, 6))
+        cost_split.setdefault("infra_basis", "assumed")
+        failover_count = int(r.get("failover_count") if r.get("failover_count") is not None else failovers_from_turns)
         conv_acc_blk = _metric_block(r.get("conversation_accuracy"))
         cpc_raw = cost.get("cost_per_correct_conv")
         if cpc_raw is not None:
@@ -258,6 +329,9 @@ def load_run_directory(run_dir: Path, split_folder: str) -> dict[str, Any] | Non
             "retrieval_hit_rate": _metric_block(r.get("retrieval_hit_rate")),
             "refusal_accuracy": _metric_block(r.get("refusal_accuracy")),
             "zero_llm_generation": _zero_llm_from_summary(r),
+            "tier0_share": tier0_share,
+            "cost_split": cost_split,
+            "failover_count": failover_count,
             "by_category": by_category,
             "direct_total_inr": round(direct_tot, 6),
             "direct_per_query_inr": direct_per_q,
@@ -422,7 +496,7 @@ def run_live_check_5_golden(
     rep = heldout_runner.run_evaluation(
         sample_ds,
         out_dir=tmp_out,
-        configs=("baseline-v1", DEFAULT_LIVE_CONFIG_ID),
+        configs=("baseline-v1", hybrid_router.get_default_live_config_id()),
         runtime_factory=lambda: rt,
         allow_remote_vectors=allow_remote_vectors,
         max_retries=2,

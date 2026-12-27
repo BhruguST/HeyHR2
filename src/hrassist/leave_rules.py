@@ -336,8 +336,12 @@ class LeaveRulesEngine:
                     ),
                 )
 
-        # 1. Notice period / resignation leave
-        if any(w in low for w in ("notice period", "resignation", "resigned", "serving notice")):
+        # 1. Notice period / resignation leave (English, Hinglish, and last-day phrasing)
+        if re.search(
+            r"\b(?:notice\s+period|resign(?:ed|ing|ation)?|serving\s+notice|last\s+(?:working\s+)?day|"
+            r"notice\s+pe|chhod\s+rah[aei]|istifa)\b",
+            low,
+        ):
             if ask in ("steps", "amount") or re.search(r"\b(?:sick\s+leave|casual\s+leave|extend|extension)\b", low):
                 return None
             np = r.notice_period
@@ -531,7 +535,7 @@ class LeaveRulesEngine:
 
         # 6. Earned / Privilege leave / carry-forward
         if any(w in low for w in ("earned leave", "privilege leave", "annual leave", "carry forward", "carry-forward", "carryover", "el ", " pl ")) or followup_carry_earned or followup_earned:
-            if ask == "steps" or re.search(r"\b(?:probation|unpaid|lop|loss\s+of\s+pay|portal|sandwich)\b", low):
+            if ask == "steps" or re.search(r"\b(?:probation|unpaid|lop|loss\s+of\s+pay|portal|sandwich|resign\w*|notice|last\s+(?:working\s+)?day)\b", low):
                 return None
             e = r.earned
             if ask == "yes_no" and (has_carry_phrase or any(w in low for w in ("carry", "forward", "carryover"))):

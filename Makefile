@@ -1,24 +1,29 @@
 # All Python commands run inside the project venv (.venv) only.
+# Isolated Compose project `heyhr-rc` (ports 5433/6380/5679/3010/3011) — zero conflict with original codered26 stack.
 PY := .venv/Scripts/python.exe
-CONFIG ?= baseline-v1
+COMPOSE := docker compose -p heyhr-rc
+CONFIG ?= opt-hybrid-tier0
 
-.PHONY: up up-all down n8n-import ingest test test-unit test-guardrails eval eval-opt eval-full eval-ablations load-sim charts report issues-pdf api app ui check-models
+.PHONY: up up-all down init-dbs n8n-import ingest test test-unit test-guardrails eval eval-opt eval-full eval-ablations load-sim charts report issues-pdf api app cloud-app ui check-models
 
 up:
-	docker compose up -d postgres redis
+	$(COMPOSE) up -d postgres redis
 
 up-all:
-	docker compose up -d
+	$(COMPOSE) up -d
 
 down:
-	docker compose down
+	$(COMPOSE) down
+
+init-dbs:
+	$(PY) scripts/init_local_dbs.py
 
 n8n-import:
-	docker compose exec n8n n8n import:workflow --separate --input=/workflows
-	docker compose exec n8n sh -c 'n8n publish:workflow --id=NW1_APPROVAL_WORKFLOW || n8n update:workflow --id=NW1_APPROVAL_WORKFLOW --active=true'
-	docker compose exec n8n sh -c 'n8n publish:workflow --id=NW2_POLICY_SYNC_WORKFLOW || n8n update:workflow --id=NW2_POLICY_SYNC_WORKFLOW --active=true'
-	docker compose exec n8n sh -c 'n8n publish:workflow --id=NW3_ESCALATION_ALERTS_WORKFLOW || n8n update:workflow --id=NW3_ESCALATION_ALERTS_WORKFLOW --active=true'
-	docker compose restart n8n
+	$(COMPOSE) exec n8n n8n import:workflow --separate --input=/workflows
+	$(COMPOSE) exec n8n sh -c 'n8n publish:workflow --id=NW1_APPROVAL_WORKFLOW || n8n update:workflow --id=NW1_APPROVAL_WORKFLOW --active=true'
+	$(COMPOSE) exec n8n sh -c 'n8n publish:workflow --id=NW2_POLICY_SYNC_WORKFLOW || n8n update:workflow --id=NW2_POLICY_SYNC_WORKFLOW --active=true'
+	$(COMPOSE) exec n8n sh -c 'n8n publish:workflow --id=NW3_ESCALATION_ALERTS_WORKFLOW || n8n update:workflow --id=NW3_ESCALATION_ALERTS_WORKFLOW --active=true'
+	$(COMPOSE) restart n8n
 
 ingest:
 	$(PY) -m hrassist.ingest reimbursement
@@ -60,10 +65,13 @@ check-models:
 	$(PY) -m hrassist.check_models
 
 api:
-	$(PY) -m uvicorn hrassist.api:app --reload --reload-dir src --port 8000
+	$(PY) -m uvicorn hrassist.api:app --reload --reload-dir src --port 8001
 
 app:
-	$(PY) -m uvicorn hrassist.api:app --reload --reload-dir src --host 0.0.0.0 --port 8000
+	$(PY) -m uvicorn hrassist.api:app --reload --reload-dir src --host 0.0.0.0 --port 8001
+
+cloud-app:
+	$(PY) -m uvicorn hrassist.cloud_app:app --reload --reload-dir src --host 127.0.0.1 --port 8766
 
 ui:
-	$(PY) -m streamlit run src/hrassist/ui.py --server.port 8501
+	$(PY) -m streamlit run src/hrassist/ui.py --server.port 8502

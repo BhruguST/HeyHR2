@@ -2691,6 +2691,20 @@ function _renderPublishedRunCard(run) {
     : (b ? "not measured" : "single-config run");
   const fmtDeltaPp = (v) => (v === null || v === undefined ? "" : `${Number(v) >= 0 ? "+" : ""}${Number(v).toFixed(1)} pp`);
 
+  const _fmtTier0Share = (blk) => {
+    if (!blk || blk.rate === null || blk.rate === undefined || !blk.total) return "not measured";
+    const basis = blk.basis || "measured";
+    return `${(Number(blk.rate) * 100).toFixed(1)}% (${blk.count}/${blk.total} · ${basis})`;
+  };
+  const _fmtCostSplit = (cs) => {
+    if (!cs || cs.direct_basis !== "measured") return "not measured";
+    const parts = [];
+    if (cs.guard_in_inr !== null && cs.guard_in_inr !== undefined) parts.push(`Screen ${fmtInr(cs.guard_in_inr, 4)}`);
+    if (cs.llm_inr !== null && cs.llm_inr !== undefined) parts.push(`LLM ${fmtInr(cs.llm_inr, 4)}`);
+    if (cs.embed_inr !== null && cs.embed_inr !== undefined) parts.push(`Embed ${fmtInr(cs.embed_inr, 4)}`);
+    return parts.length ? `${parts.join(" · ")} (measured)` : "not measured";
+  };
+
   const rows = [
     ["Turn Accuracy", _fmtRateMetric(b?.turn_accuracy), _fmtRateMetric(l?.turn_accuracy), fmtDeltaPp(sav.turn_accuracy_delta_pp)],
     ["Follow-Up Accuracy (Turn 2+)", _fmtRateMetric(b?.followup_accuracy), _fmtRateMetric(l?.followup_accuracy), fmtDeltaPp(sav.followup_accuracy_delta_pp)],
@@ -2699,12 +2713,15 @@ function _renderPublishedRunCard(run) {
     ["Citation Hit Rate", _fmtRateMetric(b?.citation_hit_rate), _fmtRateMetric(l?.citation_hit_rate), fmtDeltaPp(sav.citation_hit_delta_pp)],
     ["Refusal Accuracy", _fmtRateMetric(b?.refusal_accuracy), _fmtRateMetric(l?.refusal_accuracy), ""],
     ["Safety Recall", _fmtRateMetric(b?.safety_recall), _fmtRateMetric(l?.safety_recall), ""],
+    ["Tier 0 Share (measured)", _fmtTier0Share(b?.tier0_share), _fmtTier0Share(l?.tier0_share), "measured"],
     ["Zero-LLM Generation (Tier 0+1)", _fmtRateMetric(b?.zero_llm_generation), _fmtRateMetric(l?.zero_llm_generation), ""],
-    ["Direct Cost / Query", _fmtOptInr(b?.direct_per_query_inr, 5), _fmtOptInr(l?.direct_per_query_inr, 5), directSavCell],
+    ["Direct Cost / Query (measured)", _fmtOptInr(b?.direct_per_query_inr, 5), _fmtOptInr(l?.direct_per_query_inr, 5), directSavCell],
+    ["Direct Cost Split (measured)", _fmtCostSplit(b?.cost_split), _fmtCostSplit(l?.cost_split), "Provider API"],
     ["Direct Cost / Conversation", _fmtOptInr(b?.direct_per_conv_inr, 5), _fmtOptInr(l?.direct_per_conv_inr, 5), ""],
-    ["All-In Cost / Query", _fmtOptInr(b?.all_in_per_query_inr, 4), _fmtOptInr(l?.all_in_per_query_inr, 4), allInSavCell],
+    ["All-In Cost / Query (+assumed infra)", _fmtOptInr(b?.all_in_per_query_inr, 4), _fmtOptInr(l?.all_in_per_query_inr, 4), allInSavCell],
     ["All-In Cost / Conversation", _fmtOptInr(b?.all_in_per_conv_inr, 4), _fmtOptInr(l?.all_in_per_conv_inr, 4), ""],
     ["All-In Cost / Correct Conv", _fmtOptInr(b?.cost_per_correct_conv_inr, 4), _fmtOptInr(l?.cost_per_correct_conv_inr, 4), cpcSavCell],
+    ["Provider Failovers (measured)", b ? String(b.failover_count ?? 0) : "not measured", l ? String(l.failover_count ?? 0) : "not measured", ""],
     ["Latency p50 / p95", b ? `${_fmtOptMs(b.latency_p50_ms)} / ${_fmtOptMs(b.latency_p95_ms)}` : "not measured", l ? `${_fmtOptMs(l.latency_p50_ms)} / ${_fmtOptMs(l.latency_p95_ms)}` : "not measured", ""],
     ["Invalid Turns", b ? String(b.invalid_turns ?? 0) : "not measured", l ? String(l.invalid_turns ?? 0) : "not measured", ""],
   ];
@@ -3091,11 +3108,13 @@ async function loadAnalytics() {
     const rag = data.rag_pipeline || {};
     if ($("analyticsAssumptions")) {
       const infraMo = a.infra_monthly_inr ? fmtRupeesInt(a.infra_monthly_inr) + "/mo" : "not measured";
+      const histCap = data.max_history_tokens ? `${data.max_history_tokens} tokens` : "900 tokens";
       $("analyticsAssumptions").innerHTML = `
-        <div class="meta-item"><div class="meta-label">Default Live Setup</div><div class="meta-val">${escapeHtml(data.default_live_config || "opt-norules-small")}</div></div>
+        <div class="meta-item"><div class="meta-label">Default Live Setup</div><div class="meta-val">${escapeHtml(data.default_live_config || "opt-hybrid-tier0")}</div></div>
         <div class="meta-item"><div class="meta-label">RAG Vector Store</div><div class="meta-val">${escapeHtml(rag.vector_store || "not measured")} · ${escapeHtml(rag.embedder || "not measured")}</div></div>
-        <div class="meta-item"><div class="meta-label">Fixed Infra Assumption</div><div class="meta-val">${escapeHtml(infraMo)} (${escapeHtml(a.price_date || "not measured")})</div></div>
-        <div class="meta-item meta-item-full"><div class="meta-label">Accounting Basis</div><div class="meta-val" style="font-weight:400; color:var(--text-secondary)">Direct API + safety screen + embeddings. All-in adds ${escapeHtml(infraMo)} fixed server + amortized ingest.</div></div>
+        <div class="meta-item"><div class="meta-label">Fixed Infra (assumed)</div><div class="meta-val">${escapeHtml(infraMo)} (${escapeHtml(a.price_date || "not measured")})</div></div>
+        <div class="meta-item"><div class="meta-label">History Token Cap</div><div class="meta-val">${escapeHtml(histCap)}</div></div>
+        <div class="meta-item meta-item-full"><div class="meta-label">Accounting Basis</div><div class="meta-val" style="font-weight:400; color:var(--text-secondary)"><strong>Measured:</strong> Tier 0 share, safety screen, answer LLM, query embeddings. <strong>Assumed:</strong> ${escapeHtml(infraMo)} fixed server allocation &amp; amortized ingestion.</div></div>
       `;
     }
 
@@ -3125,8 +3144,16 @@ async function loadAnalytics() {
     const live = data.live_chat;
     if (live) {
       const t = live.totals || {};
+      const t0s = live.tier0_share || {};
+      const cs = live.cost_split || {};
+      const t0Txt = t0s.rate !== null && t0s.rate !== undefined && t0s.total
+        ? `Tier 0 share: ${(Number(t0s.rate) * 100).toFixed(1)}% (${t0s.count}/${t0s.total}, measured)`
+        : "Tier 0 share: not measured";
+      const splitTxt = cs.direct_basis === "measured"
+        ? ` · Direct split (measured): ${cs.guard_in_inr !== undefined ? `Screen ${fmtInr(cs.guard_in_inr, 4)} / LLM ${fmtInr(cs.llm_inr || 0, 4)} / Embed ${fmtInr(cs.embed_inr || 0, 4)}` : fmtInr(cs.direct_total_inr || 0, 5)} · Infra (${cs.infra_basis || "assumed"}): ${fmtInr(cs.fixed_infra_inr || 0, 4)}`
+        : "";
       if ($("liveUsageSourceNote")) {
-        $("liveUsageSourceNote").textContent = `Live telemetry (${live.source || "memory"}) — anonymous totals only.`;
+        $("liveUsageSourceNote").textContent = `Live telemetry (${live.source || "memory"}) — ${t0Txt}${splitTxt}.`;
       }
       if ($("liveKpiSessions")) $("liveKpiSessions").textContent = String(live.sessions_count || 0);
       if ($("liveKpiTurns")) $("liveKpiTurns").textContent = String(live.total_turns || 0);

@@ -186,6 +186,7 @@ def _extract_bare_followup_number(low: str) -> int | None:
         FOLLOWUP_CUE_RE.search(low)
         or SEGMENT_MODIFY_CUE_RE.search(low)
         or CORRECTION_RE.search(low)
+        or re.search(r"\b(?:actually|odometer|meter|reading|shows?|says?|dikha)\b", low)
         or re.match(r"^\s*(?:and|aur|agar|toh|phir|sirf)?\s*(?:for\s+|to\s+|about\s+)?\d+\s*(?:ke\s+liye|ho\s+toh)?\s*[?.!]*\s*$", low)
         or len(low.split()) <= 7
     )
@@ -227,7 +228,7 @@ CATEGORY_PATTERNS: list[tuple[str, str]] = [
     ("meals", r"\bmeal(?:s)?\b|\bfood\b|\bdining\b|\bbreakfast\b|\blunch\b|\bdinner\b|\bper\s*diem\b|\beating\b|\bkhana\b|\bkhaana\b|\bkhane\b"),
     ("air", r"\bflight(?:s)?\b|\bair\s*travel\b|\bairline\b|\bpremium economy\b|\beconomy class\b|\b(?:air|flight|plane|airline)\s+tickets?\b"),
     ("train", r"\btrain\b|\brail(?:way)?\b|\bac\s*[123]"),
-    ("car", r"\bpersonal car\b|\bown car\b|\bown vehicle\b|\bpersonal vehicle\b|\b(?:apni|apna)\s+(?:car|gaadi|gadi)\b|\bper\s*km\b|\bkilomet(?:er|re)s?\b|\b\d+\s*km\b"),
+    ("car", r"\bpersonal car\b|\bown car\b|\bown vehicle\b|\bpersonal vehicle\b|\bcar\s+mileage\b|\bmileage\b|\b(?:apni|apna)\s+(?:car|gaadi|gadi)\b|\bper\s*km\b|\bkilomet(?:er|re)s?\b|\b\d+\s*km\b"),
     ("conveyance", r"\bconveyance\b|\bcab\b|\btaxi\b|\bauto\b|\buber\b|\bola\b|\blocal\s+travel\b|\bairport\s+(?:transfer|drop|pickup|ride)\b"),
     ("entertainment", r"\bclient entertainment\b|\bentertainment\b|\bclient dinner\b|\bguest list\b"),
     ("advance", r"\badvance\b|\bsettl(?:e|ed|ing|ement)\b"),
@@ -286,9 +287,36 @@ def make_assistant_brief(answer: str, max_chars: int = 240) -> str:
 
 
 class PendingQuestion(BaseModel):
-    kind: str  # e.g. "consecutive_stay", "clarify_topic", "missing_grade"
+    kind: str  # e.g. "consecutive_stay", "clarify_topic", "missing_grade", "clarify_callback"
     domain: str = "reimbursement"
     prompt: str = ""
+    candidates: list[str] = Field(default_factory=list)
+
+
+class TurnRecord(BaseModel):
+    turn_no: int = 1
+    domain: str = "reimbursement"
+    category: str | None = None
+    key_values: dict[str, Any] = Field(default_factory=dict)
+    user: str = ""
+    assistant: str = ""
+    route: str = ""
+    tier: int = 0
+
+
+TOPIC_SLOT_KEYS: tuple[str, ...] = (
+    "category",
+    "city_tier",
+    "city_name",
+    "nights",
+    "days",
+    "amount",
+    "km",
+    "days_late",
+    "itinerary",
+    "consecutive_stays",
+    "last_topic",
+)
 
 
 class SessionState(BaseModel):
@@ -313,6 +341,9 @@ class SessionState(BaseModel):
     last_assistant_brief: str | None = None
     recent_user_messages: list[str] = Field(default_factory=list)
     recent_turns: list[dict[str, str]] = Field(default_factory=list)
+    turn_archive: list[TurnRecord] = Field(default_factory=list)
+    topic_states: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    user_facts: dict[str, Any] = Field(default_factory=dict)
     pending_question: PendingQuestion | None = None
     is_oos: bool = False
     turn: int = 0
@@ -322,6 +353,86 @@ class SessionState(BaseModel):
     def is_multi_segment(self) -> bool:
         return len(self.itinerary) > 1
 
+    def extract_key_values(self) -> dict[str, Any]:
+        kv: dict[str, Any] = {}
+        if self.grade:
+            kv["grade"] = self.grade
+        if self.category:
+            kv["category"] = self.category
+        if self.city_name:
+            kv["city_name"] = self.city_name
+        if self.city_tier:
+            kv["city_tier"] = self.city_tier
+        if self.nights is not None:
+            kv["nights"] = self.nights
+        if self.days is not None:
+            kv["days"] = self.days
+        if self.amount is not None:
+            kv["amount"] = self.amount
+        if self.km is not None:
+            kv["km"] = self.km
+        if self.days_late is not None:
+            kv["days_late"] = self.days_late
+        if self.itinerary:
+            kv["itinerary"] = [seg.label() for seg in self.itinerary]
+        return kv
+
+    def snapshot_topic_slots(self, domain: str | None = None) -> None:
+        dom = (domain or self.domain or "reimbursement").strip().lower()
+        snap: dict[str, Any] = {}
+        for k in TOPIC_SLOT_KEYS:
+            val = getattr(self, k, None)
+            if k == "itinerary":
+                snap[k] = [s.model_dump() for s in (val or [])]
+            else:
+                snap[k] = val
+        if self.grade:
+            snap["grade"] = self.grade
+        if any(
+            snap.get(k) not in (None, [], "")
+            for k in ("category", "city_name", "city_tier", "nights", "days", "amount", "km", "days_late", "itinerary")
+        ):
+            self.topic_states[dom] = snap
+
+    def clear_topic_slots(self, *, keep_grade: bool = True) -> None:
+        self.category = None
+        self.city_tier = None
+        self.city_name = None
+        self.nights = None
+        self.days = None
+        self.amount = None
+        self.km = None
+        self.days_late = None
+        self.itinerary = []
+        self.consecutive_stays = None
+        self.last_topic = None
+        self.is_oos = False
+        if not keep_grade:
+            self.grade = None
+        self.summary = self.compact_summary()
+
+    def restore_topic_slots(self, domain: str, *, preserve_account_grade: str | None = None) -> bool:
+        dom = (domain or "").strip().lower()
+        snap = self.topic_states.get(dom)
+        if not snap:
+            return False
+        self.domain = dom
+        for k in TOPIC_SLOT_KEYS:
+            val = snap.get(k)
+            if k == "itinerary":
+                self.itinerary = [
+                    ItinerarySegment.model_validate(x) if isinstance(x, dict) else x
+                    for x in (val or [])
+                ]
+            else:
+                setattr(self, k, val)
+        if preserve_account_grade:
+            self.grade = preserve_account_grade
+        elif snap.get("grade") and not self.grade:
+            self.grade = snap["grade"]
+        self.summary = self.compact_summary()
+        return True
+
     def record_user_message(self, masked_message: str, max_recent: int = 5) -> None:
         """Append a PII-masked user message to the rolling history window for multi-turn screening."""
         clean = re.sub(r"\s+", " ", (masked_message or "").strip())
@@ -329,14 +440,42 @@ class SessionState(BaseModel):
             return
         self.recent_user_messages = (self.recent_user_messages + [clean[:300]])[-max_recent:]
 
-    def record_turn(self, masked_user: str, assistant_answer: str, domain: str | None = None, max_turns: int = 4) -> None:
-        """Keep the last 4 full turns (user + concise assistant reply) for multi-turn intent and generation."""
+    def record_turn(
+        self,
+        masked_user: str,
+        assistant_answer: str,
+        domain: str | None = None,
+        max_turns: int = 4,
+        *,
+        turn_no: int | None = None,
+        category: str | None = None,
+        key_values: dict[str, Any] | None = None,
+        route: str = "",
+        tier: int = 0,
+        max_archive: int = 40,
+    ) -> None:
+        """Keep the last 4 turns in `recent_turns` (compat) AND up to 40 turns in `turn_archive`."""
         u = re.sub(r"\s+", " ", (masked_user or "").strip())[:320]
         a = re.sub(r"\s+", " ", (assistant_answer or "").strip())[:520]
         if not u and not a:
             return
-        entry = {"user": u, "assistant": a, "domain": domain or self.domain}
+        dom = domain or self.domain
+        entry = {"user": u, "assistant": a, "domain": dom}
         self.recent_turns = (self.recent_turns + [entry])[-max_turns:]
+        t_no = int(turn_no if turn_no is not None else (self.turn or len(self.turn_archive) + 1))
+        kv = dict(key_values) if key_values is not None else self.extract_key_values()
+        rec = TurnRecord(
+            turn_no=t_no,
+            domain=dom,
+            category=category if category is not None else self.category,
+            key_values=kv,
+            user=u,
+            assistant=a,
+            route=route,
+            tier=int(tier or 0),
+        )
+        self.turn_archive = (self.turn_archive + [rec])[-max_archive:]
+        self.snapshot_topic_slots(dom)
 
     def record_user_name(self, name: str, max_recent: int = 5) -> None:
         """Update current user_name and keep up to `max_recent` distinct recent names in order (zero LLM cost)."""
@@ -932,9 +1071,33 @@ def extract_slots_regex(message: str, prev: SessionState) -> tuple[SessionState,
     segments = extract_itinerary_segments(message, domain=prev.domain, version=prev.policy_version)
 
     # Pre-scan non-negated currency amount so correction follow-ups ("What if the claim is Rs 4,500 instead?")
-    # can update the amount without wiping an active approval topic!
+    # and currency-free cost/claim figures ("trip costing 18,000", "claim comes to 4,200") populate `amount`.
     amt_scan = NEGATED_AMOUNT_RE.sub(" ", low)
     amt_m = re.search(r"(?:rs\.?|inr|₹)\s*(\d[\d,]*(?:\.\d+)?)\s*(k)?\b|\b(\d+(?:\.\d+)?)k\s*(?:rs\.?|inr|rupees?)\b", amt_scan)
+    plain_amt_val: float | None = None
+    if amt_m is None:
+        m_cost = re.search(
+            r"\b(?:cost(?:s|ing)?|worth|bill|claim|expense|estimate(?:d)?|spend|spent|paid|paying|"
+            r"kharch(?:a)?|amount|comes?\s+to|of)\s+(?:is\s+|of\s+|around\s+|about\s+|rs\.?\s*|inr\s*|₹\s*)?"
+            r"(\d{1,3}(?:,\d{2,3})+|\d{3,7})(?:\s*(k))?"
+            r"(?!\s*(?:nights?|days?|raat(?:ein|on)?|din(?:o)?|km|kms|kilomet(?:er|re)s?|months?|weeks?|years?|hours?|%|percent|people|clients?|guests?))\b",
+            amt_scan,
+            re.I,
+        )
+        if m_cost:
+            raw_v = float(m_cost.group(1).replace(",", ""))
+            if m_cost.group(2):
+                raw_v *= 1000.0
+            if not (1990 <= raw_v <= 2099 and "," not in m_cost.group(1) and not m_cost.group(2)):
+                plain_amt_val = raw_v
+        else:
+            m_comma = re.search(
+                r"\b(\d{1,3}(?:,\d{2,3})+)\b(?!\s*(?:km|kms|kilomet(?:er|re)s?|nights?|days?|raat|din|months?|weeks?|years?))",
+                amt_scan,
+                re.I,
+            )
+            if m_comma:
+                plain_amt_val = float(m_comma.group(1).replace(",", ""))
 
     # Detect explicit topic reset / correction ("no, i meant...", "no 40k", "going to bangalore, my options?")
     is_correction = bool(CORRECTION_RE.search(low))
@@ -1148,9 +1311,17 @@ def extract_slots_regex(message: str, prev: SessionState) -> tuple[SessionState,
                 nm = wnm
                 data["nights"] = _word_nums[wnm.group(1)]
 
-    km_m = re.search(r"\b(\d+(?:,\d+)*(?:\.\d+)?)\s*(?:km|kms|kilomet(?:er|re)s?)\b", low)
+    km_m = re.search(
+        r"\b(\d+(?:,\d+)*(?:\.\d+)?)\s*(?:km|kms|kilomet(?:er|re)s?)\b"
+        r"|\b(?:odometer|speedometer|trip\s*meter)\b.{0,28}?\b(\d+(?:,\d+)*(?:\.\d+)?)\b",
+        low,
+    )
     if km_m:
-        data["km"] = float(km_m.group(1).replace(",", ""))
+        km_raw = km_m.group(1) or km_m.group(2)
+        data["km"] = float(km_raw.replace(",", ""))
+        if not found_cat and (prev.category == "car" or re.search(r"\b(?:odometer|speedometer|trip\s*meter)\b", low)):
+            data["category"] = "car"
+            data["last_topic"] = "car"
 
     if amt_m:
         if amt_m.group(1):
@@ -1160,6 +1331,12 @@ def extract_slots_regex(message: str, prev: SessionState) -> tuple[SessionState,
             data["amount"] = val
         elif amt_m.group(3):
             data["amount"] = float(amt_m.group(3)) * 1000.0
+    elif plain_amt_val is not None and not km_m and (
+        data.get("category") in ("advance", "approval", "entertainment", "conveyance", "hotel", "meals")
+        or found_cat in ("advance", "approval", "entertainment", "conveyance", "hotel", "meals")
+        or re.search(r"\b(?:advance|claim|approv\w*|trip\s+cost|costing|bill|kharch)\b", low)
+    ):
+        data["amount"] = plain_amt_val
 
     # Submission delay: "after 45 days", "25 days after my trip", "45 days late", "45 din baad", "miss it by 10 days",
     # or elliptical follow-up "And 90 days?" / "aur 75 din baad?" when already discussing claim submission deadlines

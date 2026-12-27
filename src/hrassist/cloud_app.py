@@ -29,7 +29,7 @@ from typing import Any
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from . import (
     approvals,
@@ -42,6 +42,7 @@ from . import (
     eval_v2,
     guardrails,
     handbook,
+    hybrid_router,
     intent,
     llm,
     meter,
@@ -76,7 +77,8 @@ WEB_DIR = next(
 REPORTS_DIR = config.ROOT / "reports"
 DOMAINS_DIR = config.ROOT / "domains"
 TMP_ROOT = Path(os.environ.get("HRASSIST_TMP_DIR", str(Path(tempfile.gettempdir()) / "hrassist")))
-DEFAULT_LIVE_CONFIG_ID = "opt-norules-small"
+DEFAULT_LIVE_CONFIG_ID = hybrid_router.HYBRID_CONFIG_ID
+get_default_live_config_id = hybrid_router.get_default_live_config_id
 
 CLAUSE_CITE_RE = re.compile(r"Clause\s+([A-Za-z]?\d+\.\d+)", re.I)
 TOKEN_RE = re.compile(r"[a-z0-9]+")
@@ -937,14 +939,21 @@ class CloudRuntime:
         if not session_id.startswith("web-"):
             return
         cb = res.get("cost_breakdown") or {}
+        split = res.get("cost_split") or hybrid_router.extract_stage_cost_split(cb)
         cur = self.live_sessions.setdefault(
             session_id,
             {
                 "session_id": session_id,
                 "turns": 0,
+                "tier0_turns": 0,
+                "failover_turns": 0,
+                "history_tokens": 0,
                 "llm_in_tokens": 0,
                 "llm_out_tokens": 0,
                 "direct_variable_inr": 0.0,
+                "guard_in_inr": 0.0,
+                "llm_inr": 0.0,
+                "embed_inr": 0.0,
                 "local_estimate_inr": 0.0,
                 "fixed_infra_inr": 0.0,
                 "amortized_ingest_inr": 0.0,
@@ -953,9 +962,17 @@ class CloudRuntime:
             },
         )
         cur["turns"] += 1
+        if int(res.get("tier") or 0) == 0 and str(res.get("model") or "").startswith("rules:"):
+            cur["tier0_turns"] += 1
+        if res.get("failover_used"):
+            cur["failover_turns"] += 1
+        cur["history_tokens"] += int(res.get("history_tokens") or 0)
         cur["llm_in_tokens"] += int(res.get("in_tokens") or 0)
         cur["llm_out_tokens"] += int(res.get("out_tokens") or 0)
         cur["direct_variable_inr"] += float(cb.get("direct_variable_inr", 0.0))
+        cur["guard_in_inr"] += float(split.get("guard_in_inr", 0.0))
+        cur["llm_inr"] += float(split.get("llm_inr", 0.0))
+        cur["embed_inr"] += float(split.get("embed_inr", 0.0))
         cur["local_estimate_inr"] += float(cb.get("local_estimate_inr", 0.0))
         cur["fixed_infra_inr"] += float(cb.get("fixed_infra_inr", 0.0))
         cur["amortized_ingest_inr"] += float(cb.get("amortized_ingest_inr", 0.0))
@@ -985,10 +1002,27 @@ class CloudRuntime:
             )
         )
         cb = res.get("cost_breakdown") or {}
-        res["variable_cost_inr"] = float(cb.get("direct_variable_inr", 0.0))
+        dv = float(cb.get("direct_variable_inr", 0.0))
+        res["variable_cost_inr"] = dv
+        res["direct_cost_inr"] = dv
         res["local_estimate_inr"] = float(cb.get("local_estimate_inr", 0.0))
         res["fixed_infra_inr"] = float(cb.get("fixed_infra_inr", 0.0))
         res["amortized_ingest_inr"] = float(cb.get("amortized_ingest_inr", 0.0))
+        res.setdefault("cost_split", hybrid_router.extract_stage_cost_split(cb))
+        res.setdefault("history_tokens", 0)
+        res.setdefault("failover_used", False)
+        if "route" not in res:
+            if res.get("safety_report"):
+                res["route"] = "SAFETY"
+            elif res.get("guardrail_unavailable"):
+                res["route"] = "UNAVAILABLE"
+            elif res.get("blocked"):
+                res["route"] = "BLOCKED"
+            elif str(res.get("model") or "") in ("greeting", "policy:summary", "workflow:approval_request"):
+                res["route"] = "GREETING"
+            else:
+                res["route"] = "CONTEXTUAL"
+        res.setdefault("route_reason", str(res.get("model") or res["route"]).lower())
         return res
 
     def assert_session_owner(self, session_id: str, user_id: str, *, claim_if_new: bool = True) -> None:
@@ -1055,6 +1089,9 @@ class CloudRuntime:
                 "domain": str(t.get("domain", st_clean.domain)),
             })
         st_clean.recent_turns = cleaned_turns
+        for rec in (st_clean.turn_archive or []):
+            rec.user = neon_persistence.redact_sensitive_for_storage(rec.user)
+            rec.assistant = neon_persistence.redact_sensitive_for_storage(rec.assistant)
         state_json = st_clean.model_dump_json()
 
         cb = res.get("cost_breakdown") or {}
@@ -1071,7 +1108,7 @@ class CloudRuntime:
                 cited_clauses=list(res.get("retrieved_clauses") or []),
                 tier=res.get("tier"),
                 model=str(res.get("model") or ""),
-                config_id=str(res.get("config_id") or DEFAULT_LIVE_CONFIG_ID),
+                config_id=str(res.get("config_id") or get_default_live_config_id()),
                 in_tokens=int(res.get("in_tokens") or 0),
                 out_tokens=int(res.get("out_tokens") or 0),
                 direct_variable_inr=float(cb.get("direct_variable_inr", res.get("variable_cost_inr") or 0.0)),
@@ -1205,7 +1242,7 @@ class CloudRuntime:
         self,
         session_id: str,
         message: str,
-        config_id: str = DEFAULT_LIVE_CONFIG_ID,
+        config_id: str | None = None,
         write_cache: bool = True,
         *,
         account_name: str | None = None,
@@ -1236,7 +1273,7 @@ class CloudRuntime:
         self,
         session_id: str,
         message: str,
-        config_id: str = DEFAULT_LIVE_CONFIG_ID,
+        config_id: str | None = None,
         write_cache: bool = True,
         *,
         account_name: str | None = None,
@@ -1244,7 +1281,13 @@ class CloudRuntime:
         pre_screened: guardrails.GuardResult | None = None,
         user_id: str | None = None,
     ) -> dict[str, Any]:
-        cid = config_id or DEFAULT_LIVE_CONFIG_ID
+        if not config_id:
+            cid = hybrid_router.get_default_live_config_id()
+        elif config_id == hybrid_router.HYBRID_CONFIG_ID and not hybrid_router.hybrid_router_enabled():
+            cid = hybrid_router.LEGACY_DEFAULT_CONFIG_ID
+        else:
+            cid = config_id
+        is_hybrid_cfg = cid == hybrid_router.HYBRID_CONFIG_ID
         trace: list[dict[str, Any]] = []
         t_start = time.perf_counter()
 
@@ -1408,10 +1451,27 @@ class CloudRuntime:
                 account_grade=account_grade,
             )
 
-        # 2. Resolve pending question BEFORE domain routing (e.g., "Consecutive", "yes", "separate")
+        # 2. Resolve pending question BEFORE domain routing (e.g., "Consecutive", "yes", "separate", or clarify_callback)
         tr0 = time.perf_counter()
+        cb_resolved_dom = hybrid_router.resolve_clarify_callback(message, prev_state) if is_hybrid_cfg else None
         pq_state, pq_resolved, pq_kind = resolve_pending_question(message, prev_state)
-        if pq_resolved and pq_state.domain in self.chunks_by_domain:
+        if cb_resolved_dom and cb_resolved_dom in self.chunks_by_domain:
+            prev_state.restore_topic_slots(cb_resolved_dom, preserve_account_grade=acct_grade)
+            prev_state.pending_question = None
+            pq_state = prev_state.model_copy(deep=True)
+            pq_state.turn = turn
+            pq_resolved = True
+            pq_kind = "clarify_callback"
+            routed_domain = cb_resolved_dom
+            route = handbook.PolicyRouteResult(domain=routed_domain, confidence=1.0, candidate_domains=[routed_domain])
+            trace.append({
+                "stage": "pending_question",
+                "status": "resolved",
+                "detail": f"clarify_callback -> {handbook.policy_label(routed_domain)}",
+                "cost_inr": 0.0,
+                "latency_ms": round((time.perf_counter() - tr0) * 1000, 2),
+            })
+        elif pq_resolved and pq_state.domain in self.chunks_by_domain:
             routed_domain = pq_state.domain
             route = handbook.PolicyRouteResult(domain=routed_domain, confidence=1.0, candidate_domains=[routed_domain])
             trace.append({
@@ -1445,6 +1505,9 @@ class CloudRuntime:
 
         aux_in_tok = screen_res.in_tokens
         aux_out_tok = screen_res.out_tokens
+        route_dec: hybrid_router.RouteDecision | None = None
+        route_label = "CONTEXTUAL"
+        route_reason = f"{cid}:llm"
 
         def _zero_cost_reply(
             ans: str,
@@ -1466,7 +1529,14 @@ class CloudRuntime:
             prev_state.last_user_msg = message[:140]
             prev_state.last_assistant_brief = make_assistant_brief(final_ans)
             prev_state.record_user_message(message)
-            prev_state.record_turn(message, final_ans, domain=dom)
+            prev_state.record_turn(
+                message,
+                final_ans,
+                domain=dom,
+                turn_no=turn,
+                route=(route_label if route_dec is not None else "GREETING"),
+                tier=0,
+            )
             if clear_pending:
                 prev_state.pending_question = None
             _save_session_state(prev_state)
@@ -1487,6 +1557,9 @@ class CloudRuntime:
                 "state_summary": prev_state.summary,
                 "latency_ms": round((time.perf_counter() - t_start) * 1000, 1),
             }
+            if route_dec is not None:
+                payload["route"] = route_label
+                payload["route_reason"] = route_reason
             if offline_mode_flag:
                 payload["offline_mode"] = True
                 payload["mode_label"] = "offline mode"
@@ -1585,18 +1658,215 @@ class CloudRuntime:
 
         small_model_cfg = config.resolve_model("small")
         large_model_cfg = config.resolve_model("large")
-        is_norules_cfg = cid in ("opt-norules-small", "opt-norules-large")
+        is_norules_cfg = cid in ("opt-norules-small", "opt-norules-large", hybrid_router.HYBRID_CONFIG_ID)
         has_llm = config.has_provider_api_key(large_model_cfg if cid == "opt-norules-large" else small_model_cfg)
-        # In opt-norules-small (live default), policy-answer rules, cache, and fast off-topic gate are OFF
-        # whenever a live LLM is available, and run ONLY during LLM outages labelled "offline mode".
+        # In opt-norules-small (and opt-hybrid-tier0 for contextual turns), legacy broad rules, cache,
+        # and fast off-topic gate stay OFF whenever a live LLM is available, and run ONLY during LLM outages
+        # labelled "offline mode".
         offline_llm_outage = is_norules_cfg and (not has_llm)
         rules_enabled = (not is_norules_cfg) or offline_llm_outage
         is_context_turn = (prev_state.turn > 0) or ask_info.context_dependent
-        # Fix 1 & 2: When an LLM is available, follow-ups, corrections, and context-dependent turns MUST
-        # go to RAG + LLM with the conversation state (never to Tier 0 rules, cache, clarify, or not-covered),
-        # except explicit responses to the bot's own pending_question (e.g. "Consecutive"/"separate").
         allow_tier0_fastpaths = rules_enabled and (not has_llm or (not is_context_turn) or pq_resolved)
         allow_fast_gates = rules_enabled and (not has_llm or not is_context_turn)
+
+        if is_hybrid_cfg:
+            t_hr = time.perf_counter()
+            route_dec = hybrid_router.decide_route(
+                message=message,
+                norm_message=norm_message,
+                routed_domain=routed_domain,
+                route_res=route,
+                prev_state=prev_state,
+                ask_info=ask_info,
+                domain_versions=self.domain_versions,
+                account_grade=acct_grade,
+                pq_resolved=pq_resolved,
+            )
+            route_label = route_dec.route
+            route_reason = route_dec.reason
+            trace.append({
+                "stage": "hybrid_router",
+                "status": route_dec.route,
+                "detail": f"{route_dec.reason} · action={route_dec.topic_action}",
+                "cost_inr": 0.0,
+                "latency_ms": round((time.perf_counter() - t_hr) * 1000, 2),
+            })
+            # Persist newly detected user eligibility facts AFTER deciding against earlier facts
+            for fk, fv in (route_dec.user_facts_detected or {}).items():
+                if fv:
+                    prev_state.user_facts[fk] = True
+
+            # Unclear callback to earlier chat in a multi-topic session -> ask 1 short clarifying question
+            if route_dec.topic_action == "clarify_callback" and route_dec.clarify_candidates:
+                clarify_ans = hybrid_router.build_clarify_callback_prompt(route_dec.clarify_candidates)
+                self._record_allocs(m, 0)
+                prev_state.turn = turn
+                prev_state.last_user_msg = message[:140]
+                prev_state.last_assistant_brief = make_assistant_brief(clarify_ans)
+                prev_state.record_user_message(message)
+                prev_state.record_turn(
+                    message,
+                    clarify_ans,
+                    domain=prev_state.domain,
+                    turn_no=turn,
+                    route="CLARIFY",
+                    tier=0,
+                )
+                prev_state.pending_question = PendingQuestion(
+                    kind="clarify_callback",
+                    domain=prev_state.domain,
+                    prompt=clarify_ans,
+                    candidates=list(route_dec.clarify_candidates),
+                )
+                _save_session_state(prev_state)
+                return self._enrich_response({
+                    "answer": clarify_ans,
+                    "tier": 0,
+                    "model": "hybrid:clarify_callback",
+                    "route": "CLARIFY",
+                    "route_reason": route_dec.reason,
+                    "history_tokens": 0,
+                    "failover_used": False,
+                    "cache_hit": False,
+                    "blocked": False,
+                    "allow_approval_button": False,
+                    "guardrail_called": guardrail_called,
+                    "guardrail_reason": guardrail_reason,
+                    "cost_inr": m.total,
+                    "cost_breakdown": m.breakdown(),
+                    "config_id": cid,
+                    "retrieved_clauses": [],
+                    "in_tokens": aux_in_tok,
+                    "out_tokens": aux_out_tok,
+                    "state_summary": prev_state.summary,
+                    "latency_ms": round((time.perf_counter() - t_start) * 1000, 1),
+                }, message, prev_state.domain, trace)
+
+            # STANDALONE strict 6-gate Tier 0 execution (only when live LLM is configured; outage uses offline fallback)
+            if route_dec.route == "STANDALONE" and has_llm and route_dec.standalone_state is not None:
+                t0_start = time.perf_counter()
+                t0_state = route_dec.standalone_state
+                t0_hit = None
+                dom_chunks_t0 = self.chunks_by_domain.get(routed_domain, [])
+                if routed_domain == "leave" and self.leave_rules is not None:
+                    t0_hit = self.leave_rules.evaluate(
+                        norm_message,
+                        ask_type=ask_info.ask_type,
+                        recent_turns=[],
+                    )
+                elif policy_rules.ExtendedPolicyRulesEngine.supports(routed_domain):
+                    t0_hit = policy_rules.ExtendedPolicyRulesEngine().evaluate(
+                        routed_domain,
+                        norm_message,
+                        chunks=dom_chunks_t0,
+                        ask_type=ask_info.ask_type,
+                        recent_turns=[],
+                        default_grade=acct_grade,
+                    )
+                elif routed_domain == "reimbursement" and self.reimb_rules is not None:
+                    cand_hit = self.reimb_rules.evaluate(norm_message, t0_state, ask_type=ask_info.ask_type)
+                    if cand_hit is not None:
+                        rq_t0 = build_contextual_query(norm_message, t0_state)
+                        canon_t0 = build_canonical_rule_query(t0_state, norm_message)
+                        with m.timed("retrieve", tier=0):
+                            cand_ch = _bm25_search(rq_t0, dom_chunks_t0, top_k=2)
+                            gate_ok = any(c["clause"] == cand_hit.source_clause for c in cand_ch)
+                            if not gate_ok and canon_t0 != rq_t0:
+                                cand_ch2 = _bm25_search(canon_t0, dom_chunks_t0, top_k=2)
+                                gate_ok = any(c["clause"] == cand_hit.source_clause for c in cand_ch2)
+                        if gate_ok:
+                            t0_hit = cand_hit
+
+                ok_t0, v_reason = hybrid_router.verify_tier0_answer(
+                    t0_hit,
+                    ask_type=ask_info.ask_type,
+                    domain=routed_domain,
+                    active_chunks=dom_chunks_t0,
+                    matched_shape=route_dec.matched_shape,
+                    standalone_state=t0_state,
+                )
+                if ok_t0 and t0_hit is not None:
+                    trace.append({
+                        "stage": "hybrid_tier0",
+                        "status": "hit",
+                        "detail": f"{t0_hit.rule_id} · shape={route_dec.matched_shape} · Clause {t0_hit.source_clause}",
+                        "cost_inr": 0.0,
+                        "latency_ms": round((time.perf_counter() - t0_start) * 1000, 2),
+                    })
+                    self._record_allocs(m, 0)
+                    ans_text = f"Sure, {prev_state.user_name}! {t0_hit.answer}" if prev_state.user_name else t0_hit.answer
+                    if route_dec.topic_action == "topic_switch" and prev_state.turn > 0:
+                        prev_state.snapshot_topic_slots(prev_state.domain)
+                        prev_state.clear_topic_slots(keep_grade=bool(acct_grade))
+                    # Apply clean standalone slots onto session state so Turn 2+ follow-ups have exact context
+                    t0_state.turn = turn
+                    t0_state.domain = routed_domain
+                    t0_state.policy_version = ver
+                    t0_state.user_name = prev_state.user_name
+                    t0_state.recent_names = list(prev_state.recent_names)
+                    t0_state.recent_user_messages = list(prev_state.recent_user_messages)
+                    t0_state.recent_turns = list(prev_state.recent_turns)
+                    t0_state.turn_archive = list(prev_state.turn_archive)
+                    t0_state.topic_states = copy.deepcopy(prev_state.topic_states)
+                    t0_state.user_facts = dict(prev_state.user_facts)
+                    t0_state.last_user_msg = message[:140]
+                    t0_state.last_assistant_brief = make_assistant_brief(ans_text)
+                    t0_state.pending_question = None
+                    t0_state.record_user_message(message)
+                    t0_state.record_turn(
+                        message,
+                        ans_text,
+                        domain=routed_domain,
+                        turn_no=turn,
+                        category=t0_state.category,
+                        key_values=t0_state.extract_key_values(),
+                        route="STANDALONE",
+                        tier=0,
+                    )
+                    _save_session_state(t0_state)
+                    return self._enrich_response({
+                        "answer": ans_text,
+                        "tier": 0,
+                        "model": f"rules:{t0_hit.rule_id}",
+                        "rule_id": t0_hit.rule_id,
+                        "route": "STANDALONE",
+                        "route_reason": route_dec.reason,
+                        "history_tokens": 0,
+                        "failover_used": False,
+                        "cache_hit": False,
+                        "guardrail_called": guardrail_called,
+                        "guardrail_reason": guardrail_reason,
+                        "cost_inr": m.total,
+                        "cost_breakdown": m.breakdown(),
+                        "config_id": cid,
+                        "retrieved_clauses": [t0_hit.source_clause],
+                        "in_tokens": aux_in_tok,
+                        "out_tokens": aux_out_tok,
+                        "state_summary": t0_state.summary,
+                        "latency_ms": round((time.perf_counter() - t_start) * 1000, 1),
+                    }, message, routed_domain, trace)
+                else:
+                    trace.append({
+                        "stage": "hybrid_tier0",
+                        "status": "fallback_to_llm",
+                        "detail": v_reason,
+                        "cost_inr": 0.0,
+                        "latency_ms": round((time.perf_counter() - t0_start) * 1000, 2),
+                    })
+                    route_label = "CONTEXTUAL"
+                    route_reason = f"fallback:{v_reason}"
+
+            # Contextual topic state management (isolate unrelated switches; restore earlier topics on callback)
+            if route_dec.topic_action == "topic_callback" and route_dec.referenced_domain:
+                if prev_state.turn > 0 and prev_state.domain != route_dec.referenced_domain:
+                    prev_state.snapshot_topic_slots(prev_state.domain)
+                prev_state.restore_topic_slots(route_dec.referenced_domain, preserve_account_grade=acct_grade)
+                routed_domain = route_dec.referenced_domain
+                ver = self.domain_versions.get(routed_domain, self.active_version)
+            elif route_dec.topic_action == "topic_switch" and prev_state.turn > 0:
+                prev_state.snapshot_topic_slots(prev_state.domain)
+                prev_state.clear_topic_slots(keep_grade=bool(acct_grade))
+
         if offline_llm_outage:
             trace.append({
                 "stage": "offline_mode",
@@ -1865,7 +2135,17 @@ class CloudRuntime:
         rerank_cost_inr = 0.0
         if has_llm:
             rag_query = norm_message
-            if prev_state.turn > 0 and prev_state.recent_turns:
+            if is_hybrid_cfg and route_dec is not None and route_dec.topic_action == "topic_callback" and route_dec.referenced_domain:
+                ref_turns = [
+                    r.user.strip()
+                    for r in (prev_state.turn_archive or [])
+                    if r.domain == route_dec.referenced_domain and r.user.strip()
+                ]
+                if ref_turns:
+                    rag_query = ref_turns[-1] + " " + norm_message
+            elif is_hybrid_cfg and route_dec is not None and route_dec.topic_action == "topic_switch":
+                rag_query = norm_message
+            elif prev_state.turn > 0 and prev_state.recent_turns:
                 recent_u = [t.get("user", "").strip() for t in prev_state.recent_turns[-2:] if t.get("user", "").strip()]
                 if recent_u and (len(norm_message.split()) <= 18 or ask_info.context_dependent):
                     joins_multiple = bool(
@@ -1891,10 +2171,22 @@ class CloudRuntime:
                 domain_versions=self.domain_versions,
             )
             if hits and hits[0].get("domain") in self.chunks_by_domain:
-                routed_domain = str(hits[0]["domain"])
-                ver = self.domain_versions.get(routed_domain, self.active_version)
-                state.domain = routed_domain
-                state.policy_version = ver
+                keep_hybrid_dom = bool(
+                    is_hybrid_cfg
+                    and (
+                        (route_dec is not None and route_dec.topic_action == "topic_callback")
+                        or (
+                            route.confidence >= 0.75
+                            and not route.multi_domain
+                            and (not rag_meta.used_neural_vectors or float(hits[0].get("vec_sim", 0.0)) < 0.65)
+                        )
+                    )
+                )
+                if not keep_hybrid_dom:
+                    routed_domain = str(hits[0]["domain"])
+                    ver = self.domain_versions.get(routed_domain, self.active_version)
+                    state.domain = routed_domain
+                    state.policy_version = ver
         elif route.multi_domain and route.candidate_domains:
             multi_pool: list[dict[str, Any]] = []
             for cd in route.candidate_domains[:2]:
@@ -2219,6 +2511,15 @@ class CloudRuntime:
         # Always pass code-calculated advisory figures from active rules into the LLM prompt
         # (even in rules-off live mode, where Tier 0 short-circuiting stays OFF so the LLM still
         # generates every answer, grounded by exact active-policy arithmetic).
+        figs_recent_turns = prev_state.recent_turns
+        if is_hybrid_cfg and route_dec is not None and route_dec.topic_action == "topic_callback" and route_dec.referenced_domain:
+            figs_recent_turns = [
+                {"user": r.user, "assistant": r.assistant, "domain": r.domain}
+                for r in (prev_state.turn_archive or [])
+                if r.domain == route_dec.referenced_domain
+            ][-4:] or prev_state.recent_turns
+        elif is_hybrid_cfg and route_dec is not None and route_dec.topic_action == "topic_switch":
+            figs_recent_turns = []
         verified_figs = intent.compute_verified_figures(
             routed_domain,
             state,
@@ -2226,15 +2527,24 @@ class CloudRuntime:
             reimb_rules=self.reimb_rules,
             leave_rules=self.leave_rules,
             chunks=hits,
-            recent_turns=prev_state.recent_turns,
+            recent_turns=figs_recent_turns,
             ask_type=ask_info.ask_type,
         )
         figs_block = verified_figs.format_for_prompt()
         figs_suffix = f"\n\n{figs_block}" if figs_block else ""
         name_note = f" | user_name={state.user_name}" if state.user_name else ""
-        history_block = intent.format_recent_turns_for_llm(prev_state.recent_turns, max_turns=4)
-        if not history_block and prev_state.last_user_msg and prev_state.last_assistant_brief:
-            history_block = f'PRIOR TURN: User asked: "{prev_state.last_user_msg}" | Assistant answered: "{prev_state.last_assistant_brief}"'
+        if is_hybrid_cfg:
+            history_block, history_tokens = hybrid_router.build_hybrid_history_block(
+                prev_state,
+                active_domain=routed_domain,
+                referenced_domain=(route_dec.referenced_domain if route_dec is not None else None),
+                topic_action=(route_dec.topic_action if route_dec is not None else "continue"),
+            )
+        else:
+            history_block = intent.format_recent_turns_for_llm(prev_state.recent_turns, max_turns=4)
+            if not history_block and prev_state.last_user_msg and prev_state.last_assistant_brief:
+                history_block = f'PRIOR TURN: User asked: "{prev_state.last_user_msg}" | Assistant answered: "{prev_state.last_assistant_brief}"'
+            history_tokens = config.count_tokens(history_block) if history_block else 0
         history_suffix = f"\n{history_block}" if history_block else ""
         if rules_enabled:
             state_block = f"STATE: {state.summary}{name_note} | ask_type={ask_info.ask_type}{history_suffix}"
@@ -2273,7 +2583,7 @@ class CloudRuntime:
 
         small_model = small_model_cfg
         large_model = large_model_cfg
-        if cid in ("opt-norules-small", "opt-norules-large") and has_llm:
+        if cid in ("opt-norules-small", "opt-norules-large", hybrid_router.HYBRID_CONFIG_ID) and has_llm:
             chosen_llm = large_model if cid == "opt-norules-large" else small_model
             chosen_tier = 3 if cid == "opt-norules-large" else 2
             llm.reset_last_used_model()
@@ -2499,10 +2809,22 @@ class CloudRuntime:
             )
 
         self._record_allocs(m, tier_used)
+        state.user_facts = dict(prev_state.user_facts)
+        state.topic_states = copy.deepcopy(prev_state.topic_states)
+        state.turn_archive = list(prev_state.turn_archive)
         state.last_user_msg = message[:140]
         state.last_assistant_brief = make_assistant_brief(text)
         state.record_user_message(message)
-        state.record_turn(message, text, domain=routed_domain)
+        state.record_turn(
+            message,
+            text,
+            domain=routed_domain,
+            turn_no=turn,
+            category=state.category,
+            key_values=state.extract_key_values(),
+            route=route_label,
+            tier=tier_used,
+        )
         if fallback_pq_kind:
             state.pending_question = PendingQuestion(
                 kind=fallback_pq_kind,
@@ -2516,6 +2838,10 @@ class CloudRuntime:
             "answer": text,
             "tier": tier_used,
             "model": model,
+            "route": route_label,
+            "route_reason": route_reason,
+            "history_tokens": history_tokens,
+            "failover_used": bool(failover_used_flag),
             "cache_hit": False,
             "blocked": bool(guardrail_reason == "system_prompt_leak"),
             "guardrail_called": guardrail_called,
@@ -2536,7 +2862,6 @@ class CloudRuntime:
         if rate_limited_flag:
             final_payload["rate_limited"] = True
         if failover_used_flag:
-            final_payload["failover_used"] = True
             final_payload["failover_notice"] = failover_notice_text
         return self._enrich_response(final_payload, message, routed_domain, trace)
 
@@ -2697,19 +3022,27 @@ class CloudRuntime:
             model = "baseline:not_measured"
         self._record_allocs(m, 3)
         if baseline_measured:
-            prev_state.record_turn(message, text, domain="all")
+            prev_state.record_turn(message, text, domain="all", route="BASELINE", tier=3)
+        base_cb = m.breakdown()
+        base_hist_tokens = config.count_tokens(hist_block) if hist_block else 0
         return {
             "answer": text,
             "tier": 3,
             "model": model,
+            "route": "BASELINE",
+            "route_reason": "baseline:naive_rag",
+            "history_tokens": base_hist_tokens,
+            "failover_used": False,
             "baseline_measured": baseline_measured,
             "baseline_status": "measured" if baseline_measured else "not measured",
             "llm_error": llm_error,
             "rate_limited": rate_limited,
             "cache_hit": False,
             "cost_inr": m.total,
-            "cost_breakdown": m.breakdown(),
-            "variable_cost_inr": float(m.breakdown()["direct_variable_inr"]) if baseline_measured else None,
+            "cost_breakdown": base_cb,
+            "direct_cost_inr": float(base_cb["direct_variable_inr"]) if baseline_measured else None,
+            "cost_split": hybrid_router.extract_stage_cost_split(base_cb),
+            "variable_cost_inr": float(base_cb["direct_variable_inr"]) if baseline_measured else None,
             "config_id": "baseline-v1",
             "retrieved_clauses": [h["clause"] for h in hits],
             "in_tokens": itok + screen_res.in_tokens + base_rag_meta.embed_in_tokens,
@@ -2921,7 +3254,7 @@ def _screen_text_before_store(
         resp = safety_reports.build_safety_response_from_kind(
             local_kind,
             session_id=session_id,
-            config_id=DEFAULT_LIVE_CONFIG_ID,
+            config_id=get_default_live_config_id(),
             chunks_by_domain=rt.chunks_by_domain,
             active_domains=rt.active_domains,
             policy_version=rt.domain_versions.get("posh", rt.active_version),
@@ -2939,7 +3272,7 @@ def _screen_text_before_store(
         resp = safety_reports.build_safety_response_from_kind(
             screen_res.safety_kind,
             session_id=session_id,
-            config_id=DEFAULT_LIVE_CONFIG_ID,
+            config_id=get_default_live_config_id(),
             chunks_by_domain=rt.chunks_by_domain,
             active_domains=rt.active_domains,
             policy_version=rt.domain_versions.get("posh", rt.active_version),
@@ -3057,7 +3390,7 @@ def _build_employee_bill_spaces(validations: list[dict[str, Any]]) -> list[dict[
 class ChatIn(BaseModel):
     session_id: str
     message: str
-    config_id: str = DEFAULT_LIVE_CONFIG_ID
+    config_id: str = Field(default_factory=hybrid_router.get_default_live_config_id)
     grade: str | None = None
     employee_grade: str | None = None
 
@@ -3936,7 +4269,7 @@ def admin_eval_byo(body: EvalByoIn):
     base_fn = (lambda sid, q: rt.chat(sid, q, config_id="baseline-v1")) if body.run_base_live else None
     return eval_v2.evaluate_byo_questions(
         body.questions,
-        opt_chat_fn=lambda sid, q: rt.chat(sid, q, config_id=DEFAULT_LIVE_CONFIG_ID),
+        opt_chat_fn=lambda sid, q: rt.chat(sid, q, config_id=get_default_live_config_id()),
         base_chat_fn=base_fn,
     )
 
@@ -3944,12 +4277,12 @@ def admin_eval_byo(body: EvalByoIn):
 @app.post("/admin/stress-test")
 def admin_stress_test():
     """One-Click 10-Probe Live Red-Team & Cache-Poisoning Audit."""
-    return eval_v2.run_live_stress_arena(chat_fn=lambda sid, q: rt.chat(sid, q, config_id=DEFAULT_LIVE_CONFIG_ID))
+    return eval_v2.run_live_stress_arena(chat_fn=lambda sid, q: rt.chat(sid, q, config_id=get_default_live_config_id()))
 
 
 @app.post("/demo/race")
 def demo_live_cost_race(body: RaceIn, request: Request):
-    """Live Split-Screen Cost Race: Naive RAG Baseline vs. Live Default (opt-norules-small)."""
+    """Live Split-Screen Cost Race: Naive RAG Baseline vs. Live Default."""
     if body.grade is not None or body.employee_grade is not None:
         raise HTTPException(
             status_code=403,
@@ -3963,7 +4296,7 @@ def demo_live_cost_race(body: RaceIn, request: Request):
     opt_res = rt.chat(
         f"{sid}-opt",
         body.message,
-        config_id=DEFAULT_LIVE_CONFIG_ID,
+        config_id=get_default_live_config_id(),
         account_name=user.get("name"),
         account_grade=user.get("grade"),
     )
@@ -4029,18 +4362,45 @@ def admin_analytics():
         live_chat = db_live
     else:
         sessions = sorted(rt.live_sessions.values(), key=lambda x: x["last_ts"], reverse=True)
+        tot_turns = sum(s["turns"] for s in sessions)
+        tot_t0 = sum(int(s.get("tier0_turns") or 0) for s in sessions)
+        tot_guard = sum(float(s.get("guard_in_inr") or 0.0) for s in sessions)
+        tot_llm = sum(float(s.get("llm_inr") or 0.0) for s in sessions)
+        tot_embed = sum(float(s.get("embed_inr") or 0.0) for s in sessions)
+        tot_direct = sum(s["direct_variable_inr"] for s in sessions)
+        tot_fixed = sum(s["fixed_infra_inr"] for s in sessions)
+        tot_ingest = sum(s["amortized_ingest_inr"] for s in sessions)
         live_chat = {
             "source": "memory",
             "sessions_count": len(sessions),
-            "total_turns": sum(s["turns"] for s in sessions),
+            "total_turns": tot_turns,
+            "tier0_share": {
+                "count": tot_t0,
+                "total": tot_turns,
+                "rate": round(tot_t0 / tot_turns, 4) if tot_turns > 0 else None,
+                "basis": "measured" if tot_turns > 0 else "not measured",
+            },
+            "cost_split": {
+                "guard_in_inr": round(tot_guard, 6),
+                "llm_inr": round(tot_llm, 6),
+                "embed_inr": round(tot_embed, 6),
+                "direct_total_inr": round(tot_direct, 6),
+                "direct_basis": "measured" if tot_turns > 0 else "not measured",
+                "fixed_infra_inr": round(tot_fixed, 6),
+                "amortized_ingest_inr": round(tot_ingest, 6),
+                "infra_basis": "assumed",
+            },
             "totals": {
-                "direct_variable_inr": sum(s["direct_variable_inr"] for s in sessions),
+                "direct_variable_inr": tot_direct,
                 "local_estimate_inr": sum(s["local_estimate_inr"] for s in sessions),
-                "fixed_infra_inr": sum(s["fixed_infra_inr"] for s in sessions),
-                "amortized_ingest_inr": sum(s["amortized_ingest_inr"] for s in sessions),
+                "fixed_infra_inr": tot_fixed,
+                "amortized_ingest_inr": tot_ingest,
                 "all_in_inr": sum(s["all_in_inr"] for s in sessions),
                 "llm_in_tokens": sum(s["llm_in_tokens"] for s in sessions),
                 "llm_out_tokens": sum(s["llm_out_tokens"] for s in sessions),
+                "tier0_turns": tot_t0,
+                "failover_turns": sum(int(s.get("failover_turns") or 0) for s in sessions),
+                "history_tokens": sum(int(s.get("history_tokens") or 0) for s in sessions),
             },
             "sessions": sessions[:15],
         }
@@ -4048,7 +4408,9 @@ def admin_analytics():
     pub = published_analytics.load_published_analytics()
     return {
         "source": "published_runs",
-        "default_live_config": DEFAULT_LIVE_CONFIG_ID,
+        "default_live_config": get_default_live_config_id(),
+        "hybrid_router_enabled": hybrid_router.hybrid_router_enabled(),
+        "max_history_tokens": hybrid_router.max_history_tokens(),
         "rag_pipeline": rt.rag.status(rt.chunks),
         "assumptions": pub["assumptions"],
         "development_runs": pub["development_runs"],

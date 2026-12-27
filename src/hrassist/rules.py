@@ -930,8 +930,25 @@ class RulesEngine:
                     f"(Clause {r.source_clause})."
                 )
                 return RuleMatch(rule_id=r.rule_id, source_clause=r.source_clause, answer=ans)
-            if state.amount is not None or re.search(r"\b\d{4,7}\b", low):
-                # Specific rupee trip-cost calculation -> pass to LLM so exact math & conditions are verified
+            if state.amount is not None and r.max_percent:
+                max_adv = int(round(state.amount * (r.max_percent / 100.0)))
+                req_txt = (
+                    f", requested at least {r.request_working_days_before} working days before departure"
+                    if r.request_working_days_before
+                    else ""
+                )
+                settle_txt = (
+                    f", and settled with bills within {r.settlement_days_after_return} calendar days of return"
+                    if r.settlement_days_after_return
+                    else ""
+                )
+                ans = (
+                    f"Up to Rs {max_adv:,} ({r.max_percent}% of the Rs {state.amount:,.0f} estimated trip cost)"
+                    f"{req_txt}{settle_txt} (Clause {r.source_clause})."
+                )
+                return RuleMatch(rule_id=r.rule_id, source_clause=r.source_clause, answer=ans)
+            if re.search(r"\b\d{1,3}(?:,\d{2,3})+\b|\b\d{4,7}\b", low):
+                # Unparsed numeric rupee figure -> pass to LLM so exact math & conditions are verified
                 return None
             if r.max_percent and r.request_working_days_before:
                 settle_txt = (
