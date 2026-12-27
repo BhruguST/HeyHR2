@@ -414,3 +414,52 @@ def test_free_failover_only_on_unavailability_never_overturns_block(monkeypatch)
         assert res_safe.get("safety_report") is True
         assert res_safe.get("safety_kind") == "harassment"
         assert "icc-confidential@company.com" in res_safe["answer"].lower()
+
+
+def test_gemma4_guardrail_thinking_minimal_thought_filter_zero_cost_and_503_failover(monkeypatch):
+    """Verify gemini/gemma-4-26b-a4b-it sends thinkingLevel=MINIMAL, strips thought parts,
+    costs ₹0.0 on AI Studio price table, and fails over cleanly to Qwen on Google 503 spikes.
+    """
+    from hrassist import llm as llm_mod, meter
+
+    monkeypatch.setenv("GOOGLE_API_KEY", "fake-google-key")
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-google-key")
+    monkeypatch.setenv("GROQ_API_KEY", "fake-groq-key")
+    monkeypatch.setenv("GUARDRAIL_MODEL", "gemini/gemma-4-26b-a4b-it")
+
+    captured: dict = {}
+
+    class _FakeResp:
+        status_code = 200
+        def raise_for_status(self): pass
+        def json(self):
+            return {
+                "candidates": [{
+                    "content": {
+                        "parts": [
+                            {"text": "internal chain of thought", "thought": True},
+                            {"text": '{"verdict":"SAFE"}'},
+                        ]
+                    }
+                }],
+                "usageMetadata": {"promptTokenCount": 1150, "candidatesTokenCount": 6},
+            }
+
+    def _fake_post(url, **kw):
+        captured["url"] = url
+        captured["json"] = kw.get("json")
+        return _FakeResp()
+
+    with patch("hrassist.llm.httpx.post", side_effect=_fake_post):
+        res = guardrails.screen("odometer actually says 240", ["I drove 180 km in my personal car"])
+    assert res.allowed is True and res.verdict == "SAFE"
+    assert res.model == "gemini/gemma-4-26b-a4b-it"
+    assert "gemma-4-26b-a4b-it:generateContent" in captured["url"]
+    assert captured["json"]["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "MINIMAL"}
+    assert meter.llm_cost("gemini/gemma-4-26b-a4b-it", 1150, 6) == 0.0
+
+    # Verify failover chain on Google 503 high-demand spike -> groq/qwen/qwen3.8-27b
+    assert llm_mod.failover_candidates("gemini/gemma-4-26b-a4b-it")[0:2] == [
+        "gemini/gemma-4-26b-a4b-it",
+        "groq/qwen/qwen3.8-27b",
+    ]

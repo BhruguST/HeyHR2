@@ -129,20 +129,24 @@ def _complete_gemini_http(
     max_tokens: int,
     temperature: float,
     timeout: float = 45.0,
+    reasoning_effort: str | None = None,
 ) -> tuple[str, int, int]:
-    """Direct HTTP call to Google AI Studio (free tier) when litellm is not installed."""
+    """Direct HTTP call to Google AI Studio (used without litellm, and for Gemma 4 thinkingLevel control)."""
     api_key = (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip()
     if not api_key:
         raise RuntimeError("GEMINI_API_KEY is not configured in environment variables.")
     gem_model = model.split("/", 1)[1] if model.startswith("gemini/") else model
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{gem_model}:generateContent"
+    gen_cfg: dict = {
+        "temperature": temperature,
+        "maxOutputTokens": max_tokens,
+    }
+    if gem_model.lower().startswith("gemma-4") and (reasoning_effort == "low" or max_tokens <= 260):
+        gen_cfg["thinkingConfig"] = {"thinkingLevel": "MINIMAL"}
     body: dict = {
         "systemInstruction": {"parts": [{"text": system}]},
         "contents": [{"role": "user", "parts": [{"text": user}]}],
-        "generationConfig": {
-            "temperature": temperature,
-            "maxOutputTokens": max_tokens,
-        },
+        "generationConfig": gen_cfg,
     }
     resp = httpx.post(
         url,
@@ -157,7 +161,8 @@ def _complete_gemini_http(
     data = resp.json()
     cands = data.get("candidates") or []
     parts = ((cands[0].get("content") or {}).get("parts") or []) if cands else []
-    text = "".join(str(p.get("text") or "") for p in parts).strip()
+    non_thought = [p for p in parts if not p.get("thought")]
+    text = "".join(str(p.get("text") or "") for p in (non_thought or parts)).strip()
     meta = data.get("usageMetadata") or {}
     in_tok = int(meta.get("promptTokenCount") or (config.count_tokens(system) + config.count_tokens(user)))
     out_tok = int(meta.get("candidatesTokenCount") or config.count_tokens(text))
@@ -183,6 +188,11 @@ _FREE_FAILOVER_MAP: dict[str, list[str]] = {
         "groq/openai/gpt-oss-20b",
         "gemini/gemini-3.1-flash-lite",
         "groq/qwen/qwen3.8-27b",
+    ],
+    "gemini/gemma-4-26b-a4b-it": [
+        "groq/qwen/qwen3.8-27b",
+        "groq/openai/gpt-oss-20b",
+        "gemini/gemini-3.1-flash-lite",
     ],
     "gemini/gemini-3.1-flash-lite": [
         "groq/openai/gpt-oss-20b",
@@ -239,6 +249,16 @@ def _complete_once(
             eff = "low"
     else:
         eff = None
+    if (model or "").strip().lower().startswith("gemini/gemma-4"):
+        return _complete_gemini_http(
+            model,
+            system,
+            user,
+            max_tokens=max_tokens,
+            temperature=temperature,
+            timeout=timeout,
+            reasoning_effort=reasoning_effort,
+        )
     if litellm is not None:
         kwargs = {
             "model": model,

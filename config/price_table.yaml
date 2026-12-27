@@ -26,10 +26,13 @@ models:
     in_per_m: 21.25      # $0.25 / 1M input (Google AI Studio standard list price)
     out_per_m: 127.50    # $1.50 / 1M output (Google AI Studio standard list price)
 
-  # Cross-family Judge & Primary Screener (Qwen family)
+  # Cross-family Judge & Primary Screener (Qwen / Gemma families)
   groq/qwen/qwen3.8-27b:
     in_per_m: 8.50       # $0.10 / 1M input
     out_per_m: 25.50     # $0.30 / 1M output
+  gemini/gemma-4-26b-a4b-it:
+    in_per_m: 0.0        # $0.00 Google AI Studio free tier (Vertex AI MaaS paid ref: $0.15 in / $0.60 out = ₹12.75 / ₹51.00)
+    out_per_m: 0.0
 
 embedding:
   local-bge-small:
