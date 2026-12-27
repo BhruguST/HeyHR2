@@ -154,32 +154,37 @@ def test_admin_analytics_and_live_check_endpoints(tmp_path: Path, monkeypatch):
 
 def test_real_published_runs_load_cleanly():
     """Verify the real reports/published/ tree loads cleanly with accurate splits,
-    zero-failover model counts, per-category stats, and real savings projections.
+    zero-failover live model counts, per-category stats, and real savings projections.
     """
     data = published_analytics.load_published_analytics()
     held_ids = {r["id"]: r for r in data["heldout_runs"]}
 
-    assert "unseen_23conv_e58a1a5" in held_ids
+    assert "unseen_23conv_65f5eff" in held_ids
+    assert "unseen_23conv_e58a1a5" not in held_ids
     assert data["development_runs"] == []
-    h = held_ids["unseen_23conv_e58a1a5"]
-    assert h["split"] == "heldout" and h["git_commit"] == "e58a1a5"
-    assert h["baseline"]["turn_accuracy"]["passed"] == 26
-    assert h["live"]["turn_accuracy"]["passed"] == 26
-    assert h["baseline"]["conversation_accuracy"]["passed"] == 10
-    assert h["live"]["conversation_accuracy"]["passed"] == 11
+    h = held_ids["unseen_23conv_65f5eff"]
+    assert h["split"] == "heldout" and h["git_commit"] == "65f5eff"
+    assert h["baseline"]["turn_accuracy"]["passed"] == 30
+    assert h["live"]["turn_accuracy"]["passed"] == 38
+    assert h["baseline"]["conversation_accuracy"]["passed"] == 15
+    assert h["live"]["conversation_accuracy"]["passed"] == 20
     assert h["live"]["safety_recall"]["rate"] == 1.0
+    assert h["live"]["refusal_accuracy"]["rate"] == 1.0
     assert h["live"]["failover_count"] == 0
-    assert h["live"]["tier0_share"]["count"] == 9
-    assert len(h["live"]["tier0_answers"]) == 9
-    assert h["live"]["gen_models"].get("groq/openai/gpt-oss-20b") == 26
-    assert h["savings"]["direct_savings_pct"] == 36.09
-    assert h["savings"]["llm_savings_pct"] == 56.81
-    assert h["savings"]["cost_per_correct_conv_savings_pct"] == 11.34
-    assert h["savings"]["conversation_accuracy_delta_pp"] == 4.35
+    assert h["live"]["tier0_share"]["count"] == 12
+    assert len(h["live"]["tier0_answers"]) == 12
+    assert h["live"]["gen_models"].get("groq/openai/gpt-oss-20b") == 23
+    assert h["savings"]["direct_savings_pct"] == 76.83
+    assert h["savings"]["llm_savings_pct"] == 90.21
+    assert h["savings"]["embed_savings_pct"] == 40.54
+    assert h["savings"]["cost_per_correct_conv_savings_pct"] == 35.38
+    assert h["savings"]["turn_accuracy_delta_pp"] == 19.51
+    assert h["savings"]["conversation_accuracy_delta_pp"] == 21.74
     assert [s["monthly_queries"] for s in h["scale_projections"]] == [10000, 50000, 200000]
     cats = {c["category"]: c for c in h["live"]["by_category"]}
     assert len(cats) >= 8
     assert cats["safety"]["passed"] == 3 and cats["safety"]["total"] == 3
+    assert cats["unanswerable"]["passed"] == 3 and cats["unanswerable"]["total"] == 3
 
     # Ensure Run Live Check UI button was removed and charts + employee bill filter exist
     html = (Path(__file__).resolve().parents[1] / "src" / "hrassist" / "web" / "index.html").read_text(encoding="utf-8")

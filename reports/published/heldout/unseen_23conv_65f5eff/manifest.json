@@ -1,7 +1,7 @@
 {
-  "run_id": "run-20261227-133442-d11722",
-  "date_utc": "2026-12-27T13:34:42.083636+00:00",
-  "git_commit": "e58a1a5",
+  "run_id": "run-20261227-160940-01c6bb",
+  "date_utc": "2026-12-27T16:09:40.250951+00:00",
+  "git_commit": "65f5eff",
   "dataset_path": "C:\\Users\\Bhrugu\\projects\\VVenturex\\tests\\data\\heyhr_unseen_questions.jsonl",
   "dataset_sha256": "694c7600cd554916fb8d694b324bd2fcab001bfde4764a54071406872454e222",
   "dataset_split": "heldout",
@@ -13,12 +13,12 @@
   ],
   "price_date": "2026-12-07",
   "models": {
-    "guardrail": "groq/openai/gpt-oss-20b",
+    "guardrail": "groq/qwen/qwen3.8-27b",
     "small": "groq/openai/gpt-oss-20b",
-    "large": "groq/openai/gpt-oss-120b",
+    "large": "gemini/gemini-3-flash-preview",
     "embed": "gemini/gemini-embedding-001"
   },
   "status": "completed",
-  "updated_utc": "2026-12-27T13:50:43.555305+00:00",
+  "updated_utc": "2026-12-27T16:19:59.632506+00:00",
   "interrupted_at": null
 }

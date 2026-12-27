@@ -2962,11 +2962,18 @@ function _buildCategoryBreakdownSvg(b, l) {
   return `<svg class="analytics-chart-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Category accuracy breakdown">${rows}</svg>`;
 }
 
+function _shortModelTag(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return "LLM";
+  const tail = s.split("/").pop() || s;
+  return tail.replace(/-preview$/i, "");
+}
+
 function _buildCostScalingSvg(scale) {
   const rows = (scale || []).filter((s) => s.baseline_direct_inr !== null && s.live_direct_inr !== null);
   if (!rows.length) return `<p class="muted">Monthly scaling projection not measured.</p>`;
 
-  const W = 520, H = 236, padL = 56, padR = 16, padT = 26, padB = 48;
+  const W = 520, H = 236, padL = 64, padR = 16, padT = 26, padB = 48;
   const plotW = W - padL - padR;
   const plotH = H - padT - padB;
   const maxVal = Math.max(...rows.map((s) => Math.max(Number(s.baseline_direct_inr), Number(s.live_direct_inr))), 100);
@@ -3008,7 +3015,7 @@ function _buildCostScalingSvg(scale) {
   return `<svg class="analytics-chart-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Monthly direct cost and all-in savings scaling">${gridLines}${bars}</svg>`;
 }
 
-function _buildParetoFrontierSvg(b, l, sav) {
+function _buildParetoFrontierSvg(b, l, sav, models) {
   if (
     !b || !l ||
     b.direct_per_query_inr === null || l.direct_per_query_inr === null ||
@@ -3056,7 +3063,9 @@ function _buildParetoFrontierSvg(b, l, sav) {
   const deltaAcc = (lAcc - bAcc).toFixed(1);
   const savPct = sav?.direct_savings_pct !== null && sav?.direct_savings_pct !== undefined ? Number(sav.direct_savings_pct).toFixed(1) : "0.0";
   const cpcSav = sav?.cost_per_correct_conv_savings_pct !== null && sav?.cost_per_correct_conv_savings_pct !== undefined ? ` · -${Number(sav.cost_per_correct_conv_savings_pct).toFixed(1)}% / correct conv` : "";
-  const liveTag = l.config_id === "opt-hybrid-tier0" ? "Hybrid Tier 0 (20b)" : `Live (${escapeHtml(l.config_id || "20b")})`;
+  const baseTag = escapeHtml(_shortModelTag(models?.large || "large"));
+  const smallTag = escapeHtml(_shortModelTag(models?.small || "small"));
+  const liveTag = l.config_id === "opt-hybrid-tier0" ? `Hybrid Tier 0 (${smallTag})` : `Live (${escapeHtml(l.config_id || smallTag)})`;
   const dxOff = Math.abs(bx - lx) < 2 ? 0 : (bx > lx ? 10 : -10);
   const dyOff = Math.abs(by - ly) < 2 ? 0 : (by > ly ? 8 : -8);
 
@@ -3072,9 +3081,9 @@ function _buildParetoFrontierSvg(b, l, sav) {
       <text x="${padL + 6}" y="${padT + 14}" fill="var(--emerald)" font-size="9.5" font-weight="600">↖ Optimal Frontier (Higher Accuracy, Lower Cost)</text>
       <line x1="${bx.toFixed(1)}" y1="${by.toFixed(1)}" x2="${(lx + dxOff).toFixed(1)}" y2="${(ly + dyOff).toFixed(1)}" stroke="var(--emerald)" stroke-width="2" stroke-dasharray="5 3" marker-end="url(#paretoArrow)" />
       <circle cx="${bx.toFixed(1)}" cy="${by.toFixed(1)}" r="7" fill="var(--color-info)" stroke="var(--surface)" stroke-width="2" />
-      <text x="${Math.min(W - padR - 72, bx - 8).toFixed(1)}" y="${(by + 19).toFixed(1)}" text-anchor="middle" fill="var(--text-secondary)" font-size="10" font-weight="600">Baseline 120b (${bAcc.toFixed(1)}% · ₹${bCost.toFixed(4)})</text>
+      <text x="${Math.min(W - padR - 102, bx - 8).toFixed(1)}" y="${(by + 19).toFixed(1)}" text-anchor="middle" fill="var(--text-secondary)" font-size="9.5" font-weight="600">Baseline ${baseTag} (${bAcc.toFixed(1)}% · ₹${bCost.toFixed(4)})</text>
       <circle cx="${lx.toFixed(1)}" cy="${ly.toFixed(1)}" r="8" fill="var(--color-accent)" stroke="var(--surface)" stroke-width="2" />
-      <text x="${Math.max(padL + 108, lx + 12).toFixed(1)}" y="${(ly - 12).toFixed(1)}" text-anchor="middle" fill="var(--text)" font-size="10.2" font-weight="700">${liveTag} (${lAcc.toFixed(1)}% · ₹${lCost.toFixed(4)})</text>
+      <text x="${Math.max(padL + 124, lx + 14).toFixed(1)}" y="${Math.max(padT + 28, ly - 10).toFixed(1)}" text-anchor="middle" fill="var(--text)" font-size="9.8" font-weight="700">${liveTag} (${lAcc.toFixed(1)}% · ₹${lCost.toFixed(4)})</text>
       <text x="${(padL + plotW / 2).toFixed(1)}" y="${H - 6}" text-anchor="middle" fill="var(--emerald)" font-size="10" font-family="var(--mono)" font-weight="600">${Number(deltaAcc) >= 0 ? "+" : ""}${deltaAcc} pp turn acc · -${savPct}% direct API cost${escapeHtml(cpcSav)}</text>
     </svg>`;
 }
@@ -3129,7 +3138,7 @@ function _buildCostSplitSvg(b, l, sav) {
   return `<svg class="analytics-chart-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Measured direct cost split by pipeline stage">${gridLines}${bars}</svg>`;
 }
 
-function _buildTierMixSvg(b, l) {
+function _buildTierMixSvg(b, l, models) {
   if (!l || !l.completed_turns) return `<p class="muted">Routing mix not available for this run.</p>`;
   const tot = Number(l.completed_turns || 1);
   const t0 = Number(l.tier0_share?.count || 0);
@@ -3142,7 +3151,10 @@ function _buildTierMixSvg(b, l) {
   const bLlm = Number(bRoutes.BASELINE || Number((b?.tiers || {})["3"] || (b?.tiers || {})[3] || 0));
   const bBlkSafe = Math.max(0, bTot - bLlm);
 
-  const W = 520, H = 200, padL = 132, padR = 20, barH = 30;
+  const baseTag = _shortModelTag(models?.large || "large");
+  const smallTag = _shortModelTag(models?.small || "small");
+
+  const W = 520, H = 200, padL = 138, padR = 20, barH = 30;
   const plotW = W - padL - padR;
 
   const drawBar = (idSuffix, y, label, segs) => {
@@ -3160,12 +3172,12 @@ function _buildTierMixSvg(b, l) {
     const clipId = `tierMixClip_${idSuffix}`;
     return `
       <defs><clipPath id="${clipId}"><rect x="${padL}" y="${y}" width="${plotW}" height="${barH}" rx="5" /></clipPath></defs>
-      <text x="${padL - 10}" y="${(y + barH / 2 + 4).toFixed(1)}" text-anchor="end" fill="var(--text-secondary)" font-size="10.5" font-weight="600">${escapeHtml(label)}</text>
+      <text x="${padL - 10}" y="${(y + barH / 2 + 4).toFixed(1)}" text-anchor="end" fill="var(--text-secondary)" font-size="10" font-weight="600">${escapeHtml(label)}</text>
       <rect x="${padL}" y="${y}" width="${plotW}" height="${barH}" rx="5" fill="var(--border)" opacity="0.3" />
       <g clip-path="url(#${clipId})">${rects}</g>`;
   };
 
-  const bBar = drawBar("base", 28, `${b?.config_id || "baseline-v1"} (120b)`, [
+  const bBar = drawBar("base", 28, `${b?.config_id || "baseline-v1"}`, [
     { count: bLlm, total: bTot, color: "var(--color-info)", opacity: 0.78 },
     { count: bBlkSafe, total: bTot, color: "#64748b", opacity: 0.75 },
   ]);
@@ -3176,15 +3188,15 @@ function _buildTierMixSvg(b, l) {
   ]);
 
   const legend = `
-    <g font-size="9.5" fill="var(--text-secondary)">
+    <g font-size="9.3" fill="var(--text-secondary)">
       <rect x="${padL}" y="142" width="10" height="10" rx="2" fill="var(--emerald)" />
       <text x="${padL + 14}" y="150.5">Tier 0 Rules (${t0}/${tot}, ${((t0 / tot) * 100).toFixed(1)}% · ₹0 LLM)</text>
-      <rect x="${padL + 210}" y="142" width="10" height="10" rx="2" fill="var(--color-accent)" />
-      <text x="${padL + 224}" y="150.5">Tier 2 RAG+20b (${ctx}/${tot})</text>
+      <rect x="${padL + 195}" y="142" width="10" height="10" rx="2" fill="var(--color-accent)" />
+      <text x="${padL + 209}" y="150.5">Tier 2 ${escapeHtml(smallTag)} (${ctx}/${tot})</text>
       <rect x="${padL}" y="162" width="10" height="10" rx="2" fill="var(--color-info)" opacity="0.78" />
-      <text x="${padL + 14}" y="170.5">Baseline 120b (${bLlm}/${bTot})</text>
-      <rect x="${padL + 210}" y="162" width="10" height="10" rx="2" fill="#64748b" opacity="0.75" />
-      <text x="${padL + 224}" y="170.5">Safety / Blocked (${blkSafe}/${tot})</text>
+      <text x="${padL + 14}" y="170.5">Baseline ${escapeHtml(baseTag)} (${bLlm}/${bTot})</text>
+      <rect x="${padL + 195}" y="162" width="10" height="10" rx="2" fill="#64748b" opacity="0.75" />
+      <text x="${padL + 209}" y="170.5">Safety / Blocked (${blkSafe}/${tot})</text>
     </g>`;
 
   return `<svg class="analytics-chart-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Measured routing and Tier 0 turn mix">${bBar}${lBar}${legend}</svg>`;
@@ -3202,15 +3214,19 @@ function _renderAnalyticsCharts(run) {
   sec.classList.remove("hidden");
   const b = run.baseline;
   const l = run.live;
+  const models = run.models || {};
+  const baseTag = _shortModelTag(models.large || "large");
+  const smallTag = _shortModelTag(models.small || "small");
+  const guardTag = _shortModelTag(models.guardrail || smallTag);
   const totFailovers = Number(b?.failover_count ?? 0) + Number(l?.failover_count ?? 0);
   if (sub) {
-    sub.textContent = `Derived strictly from ${run.dataset_name || run.id} (commit ${run.git_commit || "—"}, ${run.total_conversations || 0} conversations / ${run.total_turns || 0} turns, ${totFailovers} model failovers).`;
+    sub.textContent = `Derived strictly from ${run.dataset_name || run.id} (commit ${run.git_commit || "—"}, ${run.total_conversations || 0} conversations / ${run.total_turns || 0} turns · guard=${guardTag}, live=${smallTag}, baseline=${baseTag}).`;
   }
-  const liveModelSuffix = l?.config_id === "opt-hybrid-tier0" ? "(20b + Tier 0)" : "(20b)";
+  const liveModelSuffix = l?.config_id === "opt-hybrid-tier0" ? `(${smallTag} + Tier 0)` : `(${smallTag})`;
   const legendHtml = `
     <div class="analytics-chart-legend">
-      <span><i class="legend-swatch swatch-base"></i>${escapeHtml(b?.config_id || "baseline-v1")} (120b)</span>
-      <span><i class="legend-swatch swatch-live"></i>${escapeHtml(l?.config_id || "opt-hybrid-tier0")} ${liveModelSuffix}</span>
+      <span><i class="legend-swatch swatch-base"></i>${escapeHtml(b?.config_id || "baseline-v1")} (${escapeHtml(baseTag)})</span>
+      <span><i class="legend-swatch swatch-live"></i>${escapeHtml(l?.config_id || "opt-hybrid-tier0")} ${escapeHtml(liveModelSuffix)}</span>
     </div>`;
 
   const savPctStr =
@@ -3219,7 +3235,7 @@ function _renderAnalyticsCharts(run) {
       : "—";
   const paretoSub =
     b && l && Number(l.turn_accuracy?.rate || 0) >= Number(b.turn_accuracy?.rate || 0)
-      ? `${l.config_id || "opt-hybrid-tier0"} matches/beats Baseline 120b at ${savPctStr} lower direct API cost`
+      ? `${l.config_id || "opt-hybrid-tier0"} beats ${b.config_id || "baseline-v1"} (${baseTag}) at ${savPctStr} lower direct API cost`
       : `Turn accuracy vs. measured direct API cost per query`;
 
   grid.innerHTML = `
@@ -3263,14 +3279,14 @@ function _renderAnalyticsCharts(run) {
           <div class="analytics-chart-sub">${escapeHtml(paretoSub)}</div>
         </div>
       </div>
-      ${_buildParetoFrontierSvg(b, l, run.savings)}
+      ${_buildParetoFrontierSvg(b, l, run.savings, models)}
     </div>
 
     <div class="analytics-chart-card">
       <div class="analytics-chart-head">
         <div>
           <div class="analytics-chart-title">Direct Cost Split by Stage (Measured)</div>
-          <div class="analytics-chart-sub">Safety screen unchanged · LLM &amp; embedding spend cut by Tier 0 + 20b</div>
+          <div class="analytics-chart-sub">Safety screen (${escapeHtml(guardTag)}) unchanged · LLM (${escapeHtml(smallTag)}) &amp; embed spend cut by Tier 0</div>
         </div>
         ${legendHtml}
       </div>
@@ -3284,7 +3300,7 @@ function _renderAnalyticsCharts(run) {
           <div class="analytics-chart-sub">Measured turn distribution across Tier 0 rules, RAG+LLM, and safety/blocked</div>
         </div>
       </div>
-      ${_buildTierMixSvg(b, l)}
+      ${_buildTierMixSvg(b, l, models)}
     </div>`;
 }
 
