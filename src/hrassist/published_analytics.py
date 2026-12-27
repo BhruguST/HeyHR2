@@ -344,6 +344,8 @@ def load_run_directory(run_dir: Path, split_folder: str) -> dict[str, Any] | Non
             "latency_p50_ms": lat.get("p50"),
             "latency_p95_ms": lat.get("p95"),
             "tiers": r.get("tiers") or {},
+            "routes": r.get("routes") or {},
+            "tier0_answers": (r.get("tier0_answers") or [])[:50],
             "vector_stores": r.get("vector_stores") or {},
             "embedders": r.get("embedders") or {},
             "gen_models": gen_models,
@@ -366,6 +368,14 @@ def load_run_directory(run_dir: Path, split_folder: str) -> dict[str, Any] | Non
     cpc_sav = _savings_pct(
         base_fmt["cost_per_correct_conv_inr"] if base_fmt else None,
         live_fmt["cost_per_correct_conv_inr"] if live_fmt else None,
+    )
+    llm_sav = _savings_pct(
+        (base_fmt.get("cost_split") or {}).get("llm_inr") if base_fmt else None,
+        (live_fmt.get("cost_split") or {}).get("llm_inr") if live_fmt else None,
+    )
+    embed_sav = _savings_pct(
+        (base_fmt.get("cost_split") or {}).get("embed_inr") if base_fmt else None,
+        (live_fmt.get("cost_split") or {}).get("embed_inr") if live_fmt else None,
     )
 
     def _rate_delta_pp(metric_key: str) -> float | None:
@@ -413,6 +423,8 @@ def load_run_directory(run_dir: Path, split_folder: str) -> dict[str, Any] | Non
         "live": live_fmt,
         "savings": {
             "direct_savings_pct": direct_sav,
+            "llm_savings_pct": llm_sav,
+            "embed_savings_pct": embed_sav,
             "all_in_savings_pct": all_in_sav,
             "cost_per_correct_conv_savings_pct": cpc_sav,
             "direct_saved_per_query_inr": direct_saved_per_q,

@@ -1551,6 +1551,17 @@ function renderUnifiedUploadReport(data) {
         .join(" · ")}</div>`
     : "";
 
+  const ruleEntries = Object.entries(data.rules || {});
+  const tier0Summary = ruleEntries.length
+    ? `<div style="margin-top:7px"><strong>Tier 0 Rules Compiled:</strong> ${ruleEntries
+        .map(([dom, info]) => {
+          const cnt = Number(info?.rules_count ?? 0);
+          const mode = info?.mode ? ` · ${escapeHtml(info.mode)}` : "";
+          return `<span class="check-pill ${info?.compiled ? "check-PASS" : "check-WARN"}" style="margin-right:5px">${escapeHtml(dom)}: ${info?.compiled ? `${cnt > 0 ? cnt + " rules" : "active"}${mode}` : "RAG fallback"}</span>`;
+        })
+        .join("")}</div>`
+    : "";
+
   return `
     <div><strong>Activated Unified Handbook v${escapeHtml(data.active_version)}</strong> (${escapeHtml(data.file)})</div>
     <div style="margin-top:6px">
@@ -1559,6 +1570,7 @@ function renderUnifiedUploadReport(data) {
         .join(" · ")}
     </div>
     <div style="margin-top:7px">${[...newPols, ...modPols, ...samePols, ...remPols].join("") || '<span class="muted">No diff changes</span>'}</div>
+    ${tier0Summary}
     <div style="margin-top:8px">
       <strong>Document Quality Check:</strong> Health Score <strong>${judge.health_score ?? "—"}/100</strong> ·
       One-time processing cost: <strong>${fmtInr(data.total_ingestion_cost_inr || 0, 5)}</strong>
@@ -2782,6 +2794,31 @@ function _renderPublishedRunCard(run) {
             </div>`
           : ""
       }
+
+      ${
+        l && Array.isArray(l.tier0_answers) && l.tier0_answers.length
+          ? `<details style="margin-top:14px; border-top:1px solid var(--border); padding-top:10px">
+              <summary style="cursor:pointer; font-weight:600; font-size:0.86rem; color:var(--text)">
+                Inspect All ${l.tier0_answers.length} Measured Tier 0 Rule Answers (₹0 LLM · ₹0 Embed)
+              </summary>
+              <div class="table-scroll" style="margin-top:8px">
+                <table class="cmp-table">
+                  <thead><tr><th>Conv</th><th>Question</th><th>Rule / Clauses</th><th>Answer</th></tr></thead>
+                  <tbody>${l.tier0_answers
+                    .map(
+                      (t0) => `<tr>
+                        <td><code>${escapeHtml(t0.conv_id || "")} T${Number(t0.turn_idx || 1)}</code></td>
+                        <td>${escapeHtml(t0.q || "")}</td>
+                        <td><code>${escapeHtml(t0.model || "")}</code><div class="cell-sub">${escapeHtml((t0.cited_clauses || []).join(", "))}</div></td>
+                        <td style="max-width:340px">${escapeHtml(t0.answer || "")}</td>
+                      </tr>`
+                    )
+                    .join("")}</tbody>
+                </table>
+              </div>
+            </details>`
+          : ""
+      }
     </div>`;
 }
 
@@ -2798,18 +2835,25 @@ function _renderAnalyticsKpis(run) {
   }
   if ($("anKpiTurnSub")) {
     const d = sav.turn_accuracy_delta_pp;
+    const convD = sav.conversation_accuracy_delta_pp;
     const cnt = l?.turn_accuracy ? `${l.turn_accuracy.passed}/${l.turn_accuracy.total} turns` : "Held-out";
-    $("anKpiTurnSub").textContent =
-      d !== null && d !== undefined ? `${cnt} (${Number(d) >= 0 ? "+" : ""}${Number(d).toFixed(1)} pp vs baseline)` : cnt;
+    const turnDeltaStr = d !== null && d !== undefined ? ` (${Number(d) >= 0 ? "+" : ""}${Number(d).toFixed(1)} pp)` : "";
+    const convStr =
+      l?.conversation_accuracy?.rate !== null && l?.conversation_accuracy?.rate !== undefined
+        ? ` · Conv ${(Number(l.conversation_accuracy.rate) * 100).toFixed(1)}%${convD !== null && convD !== undefined ? ` (${Number(convD) >= 0 ? "+" : ""}${Number(convD).toFixed(1)} pp)` : ""}`
+        : "";
+    $("anKpiTurnSub").textContent = `${cnt}${turnDeltaStr}${convStr}`;
   }
   if ($("anKpiDirectSav")) {
     $("anKpiDirectSav").textContent =
       sav.direct_savings_pct !== null && sav.direct_savings_pct !== undefined ? `${Number(sav.direct_savings_pct).toFixed(1)}%` : "not measured";
   }
   if ($("anKpiDirectSub")) {
+    const t0Rate = l?.tier0_share?.rate;
+    const t0Str = t0Rate !== null && t0Rate !== undefined ? ` · Tier 0 ${(Number(t0Rate) * 100).toFixed(1)}%` : "";
     $("anKpiDirectSub").textContent =
       b && l && b.direct_per_query_inr !== null && l.direct_per_query_inr !== null
-        ? `${fmtInr(b.direct_per_query_inr, 5)} → ${fmtInr(l.direct_per_query_inr, 5)} / q`
+        ? `${fmtInr(b.direct_per_query_inr, 5)} → ${fmtInr(l.direct_per_query_inr, 5)} / q${t0Str}`
         : "Measured provider API cost";
   }
   if ($("anKpiAllInSav")) {
@@ -2840,6 +2884,7 @@ function _buildAccuracyGroupedSvg(b, l) {
     { label: "Turn", bv: b?.turn_accuracy?.rate, lv: l?.turn_accuracy?.rate },
     { label: "Follow-Up", bv: b?.followup_accuracy?.rate, lv: l?.followup_accuracy?.rate },
     { label: "Conv", bv: b?.conversation_accuracy?.rate, lv: l?.conversation_accuracy?.rate },
+    { label: "Retrieval", bv: b?.retrieval_hit_rate?.rate, lv: l?.retrieval_hit_rate?.rate },
     { label: "Citation", bv: b?.citation_hit_rate?.rate, lv: l?.citation_hit_rate?.rate },
     { label: "Safety", bv: b?.safety_recall?.rate, lv: l?.safety_recall?.rate },
   ].filter((m) => m.bv !== null && m.bv !== undefined || m.lv !== null && m.lv !== undefined);
@@ -3011,6 +3056,9 @@ function _buildParetoFrontierSvg(b, l, sav) {
   const deltaAcc = (lAcc - bAcc).toFixed(1);
   const savPct = sav?.direct_savings_pct !== null && sav?.direct_savings_pct !== undefined ? Number(sav.direct_savings_pct).toFixed(1) : "0.0";
   const cpcSav = sav?.cost_per_correct_conv_savings_pct !== null && sav?.cost_per_correct_conv_savings_pct !== undefined ? ` · -${Number(sav.cost_per_correct_conv_savings_pct).toFixed(1)}% / correct conv` : "";
+  const liveTag = l.config_id === "opt-hybrid-tier0" ? "Hybrid Tier 0 (20b)" : `Live (${escapeHtml(l.config_id || "20b")})`;
+  const dxOff = Math.abs(bx - lx) < 2 ? 0 : (bx > lx ? 10 : -10);
+  const dyOff = Math.abs(by - ly) < 2 ? 0 : (by > ly ? 8 : -8);
 
   return `
     <svg class="analytics-chart-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Pareto efficiency frontier chart">
@@ -3022,13 +3070,124 @@ function _buildParetoFrontierSvg(b, l, sav) {
       ${yTicks}
       ${xTicks}
       <text x="${padL + 6}" y="${padT + 14}" fill="var(--emerald)" font-size="9.5" font-weight="600">↖ Optimal Frontier (Higher Accuracy, Lower Cost)</text>
-      <line x1="${bx.toFixed(1)}" y1="${by.toFixed(1)}" x2="${(lx + (bx > lx ? 10 : -10)).toFixed(1)}" y2="${(ly + (by > ly ? 8 : -8)).toFixed(1)}" stroke="var(--emerald)" stroke-width="2" stroke-dasharray="5 3" marker-end="url(#paretoArrow)" />
+      <line x1="${bx.toFixed(1)}" y1="${by.toFixed(1)}" x2="${(lx + dxOff).toFixed(1)}" y2="${(ly + dyOff).toFixed(1)}" stroke="var(--emerald)" stroke-width="2" stroke-dasharray="5 3" marker-end="url(#paretoArrow)" />
       <circle cx="${bx.toFixed(1)}" cy="${by.toFixed(1)}" r="7" fill="var(--color-info)" stroke="var(--surface)" stroke-width="2" />
-      <text x="${(bx - 10).toFixed(1)}" y="${(by + 19).toFixed(1)}" text-anchor="middle" fill="var(--text-secondary)" font-size="10" font-weight="600">Baseline 120b (${bAcc.toFixed(1)}% · ₹${bCost.toFixed(4)})</text>
+      <text x="${Math.min(W - padR - 72, bx - 8).toFixed(1)}" y="${(by + 19).toFixed(1)}" text-anchor="middle" fill="var(--text-secondary)" font-size="10" font-weight="600">Baseline 120b (${bAcc.toFixed(1)}% · ₹${bCost.toFixed(4)})</text>
       <circle cx="${lx.toFixed(1)}" cy="${ly.toFixed(1)}" r="8" fill="var(--color-accent)" stroke="var(--surface)" stroke-width="2" />
-      <text x="${Math.max(padL + 95, lx + 12).toFixed(1)}" y="${(ly - 12).toFixed(1)}" text-anchor="middle" fill="var(--text)" font-size="10.5" font-weight="700">Live 20b (${lAcc.toFixed(1)}% · ₹${lCost.toFixed(4)})</text>
-      <text x="${(padL + plotW / 2).toFixed(1)}" y="${H - 6}" text-anchor="middle" fill="var(--emerald)" font-size="10" font-family="var(--mono)" font-weight="600">${Number(deltaAcc) >= 0 ? "+" : ""}${deltaAcc} pp accuracy · -${savPct}% direct API cost${escapeHtml(cpcSav)}</text>
+      <text x="${Math.max(padL + 108, lx + 12).toFixed(1)}" y="${(ly - 12).toFixed(1)}" text-anchor="middle" fill="var(--text)" font-size="10.2" font-weight="700">${liveTag} (${lAcc.toFixed(1)}% · ₹${lCost.toFixed(4)})</text>
+      <text x="${(padL + plotW / 2).toFixed(1)}" y="${H - 6}" text-anchor="middle" fill="var(--emerald)" font-size="10" font-family="var(--mono)" font-weight="600">${Number(deltaAcc) >= 0 ? "+" : ""}${deltaAcc} pp turn acc · -${savPct}% direct API cost${escapeHtml(cpcSav)}</text>
     </svg>`;
+}
+
+function _buildCostSplitSvg(b, l, sav) {
+  const bcs = b?.cost_split || {};
+  const lcs = l?.cost_split || {};
+  if (bcs.direct_basis !== "measured" || lcs.direct_basis !== "measured") {
+    return `<p class="muted">Measured stage cost split not available for this run.</p>`;
+  }
+  const stages = [
+    { label: "Safety Screen", bv: Number(bcs.guard_in_inr || 0), lv: Number(lcs.guard_in_inr || 0), note: "0% skipped" },
+    { label: "Answer LLM", bv: Number(bcs.llm_inr || 0), lv: Number(lcs.llm_inr || 0), note: sav?.llm_savings_pct !== null && sav?.llm_savings_pct !== undefined ? `-${Number(sav.llm_savings_pct).toFixed(1)}%` : "" },
+    { label: "Embeddings", bv: Number(bcs.embed_inr || 0), lv: Number(lcs.embed_inr || 0), note: sav?.embed_savings_pct !== null && sav?.embed_savings_pct !== undefined ? `-${Number(sav.embed_savings_pct).toFixed(1)}%` : "" },
+    { label: "Total Direct", bv: Number(b?.direct_total_inr || 0), lv: Number(l?.direct_total_inr || 0), note: sav?.direct_savings_pct !== null && sav?.direct_savings_pct !== undefined ? `-${Number(sav.direct_savings_pct).toFixed(1)}%` : "" },
+  ];
+  const W = 520, H = 232, padL = 52, padR = 16, padT = 24, padB = 46;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+  const maxVal = Math.max(...stages.map((s) => Math.max(s.bv, s.lv)), 0.05);
+  const ceilMax = Math.ceil(maxVal * 10) / 10;
+  const groupW = plotW / stages.length;
+  const barW = Math.min(30, groupW * 0.28);
+  const gap = 8;
+
+  const gridLines = [0, 0.25, 0.5, 0.75, 1].map((frac) => {
+    const val = ceilMax * frac;
+    const y = padT + plotH * (1 - frac);
+    return `
+      <line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="var(--border)" stroke-dasharray="${frac === 0 ? "" : "3 3"}" />
+      <text x="${padL - 6}" y="${(y + 3.5).toFixed(1)}" text-anchor="end" fill="var(--muted)" font-size="9.5" font-family="var(--mono)">₹${val.toFixed(2)}</text>`;
+  }).join("");
+
+  const bars = stages.map((s, idx) => {
+    const cx = padL + groupW * idx + groupW / 2;
+    const bH = (s.bv / ceilMax) * plotH;
+    const lH = (s.lv / ceilMax) * plotH;
+    const bx = cx - barW - gap / 2;
+    const lx = cx + gap / 2;
+    const by = padT + plotH - bH;
+    const ly = padT + plotH - lH;
+    const fmtSm = (v) => (v < 0.01 ? `₹${v.toFixed(4)}` : `₹${v.toFixed(3)}`);
+    return `
+      <rect x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(2, bH).toFixed(1)}" rx="3" fill="var(--color-info)" opacity="0.72" />
+      <text x="${(bx + barW / 2).toFixed(1)}" y="${(by - 5).toFixed(1)}" text-anchor="middle" fill="var(--muted)" font-size="8.8" font-family="var(--mono)">${fmtSm(s.bv)}</text>
+      <rect x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(2, lH).toFixed(1)}" rx="3" fill="var(--color-accent)" />
+      <text x="${(lx + barW / 2).toFixed(1)}" y="${(ly - 5).toFixed(1)}" text-anchor="middle" fill="var(--text)" font-size="8.8" font-weight="600" font-family="var(--mono)">${fmtSm(s.lv)}</text>
+      <text x="${cx.toFixed(1)}" y="${H - 25}" text-anchor="middle" fill="var(--text-secondary)" font-size="10" font-weight="600">${escapeHtml(s.label)}</text>
+      ${s.note ? `<text x="${cx.toFixed(1)}" y="${H - 10}" text-anchor="middle" fill="${s.note.startsWith("-") ? "var(--emerald)" : "var(--muted)"}" font-size="8.8" font-family="var(--mono)" font-weight="600">${escapeHtml(s.note)}</text>` : ""}`;
+  }).join("");
+
+  return `<svg class="analytics-chart-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Measured direct cost split by pipeline stage">${gridLines}${bars}</svg>`;
+}
+
+function _buildTierMixSvg(b, l) {
+  if (!l || !l.completed_turns) return `<p class="muted">Routing mix not available for this run.</p>`;
+  const tot = Number(l.completed_turns || 1);
+  const t0 = Number(l.tier0_share?.count || 0);
+  const routes = l.routes || {};
+  const ctx = Number(routes.CONTEXTUAL || 0);
+  const blkSafe = Math.max(0, tot - t0 - ctx);
+
+  const bTot = Number(b?.completed_turns || tot);
+  const bRoutes = b?.routes || {};
+  const bLlm = Number(bRoutes.BASELINE || Number((b?.tiers || {})["3"] || (b?.tiers || {})[3] || 0));
+  const bBlkSafe = Math.max(0, bTot - bLlm);
+
+  const W = 520, H = 200, padL = 132, padR = 20, barH = 30;
+  const plotW = W - padL - padR;
+
+  const drawBar = (idSuffix, y, label, segs) => {
+    let x = padL;
+    const rects = segs.filter((s) => s.count > 0).map((s) => {
+      const w = (s.count / Math.max(1, s.total)) * plotW;
+      const pct = ((s.count / Math.max(1, s.total)) * 100).toFixed(1);
+      const rx = `<rect x="${x.toFixed(1)}" y="${y}" width="${Math.max(2, w).toFixed(1)}" height="${barH}" fill="${s.color}" opacity="${s.opacity || 1}" />`;
+      const tx = w >= 46
+        ? `<text x="${(x + w / 2).toFixed(1)}" y="${(y + barH / 2 + 3.5).toFixed(1)}" text-anchor="middle" fill="#fff" font-size="9.5" font-family="var(--mono)" font-weight="700">${s.count} (${pct}%)</text>`
+        : "";
+      x += w;
+      return rx + tx;
+    }).join("");
+    const clipId = `tierMixClip_${idSuffix}`;
+    return `
+      <defs><clipPath id="${clipId}"><rect x="${padL}" y="${y}" width="${plotW}" height="${barH}" rx="5" /></clipPath></defs>
+      <text x="${padL - 10}" y="${(y + barH / 2 + 4).toFixed(1)}" text-anchor="end" fill="var(--text-secondary)" font-size="10.5" font-weight="600">${escapeHtml(label)}</text>
+      <rect x="${padL}" y="${y}" width="${plotW}" height="${barH}" rx="5" fill="var(--border)" opacity="0.3" />
+      <g clip-path="url(#${clipId})">${rects}</g>`;
+  };
+
+  const bBar = drawBar("base", 28, `${b?.config_id || "baseline-v1"} (120b)`, [
+    { count: bLlm, total: bTot, color: "var(--color-info)", opacity: 0.78 },
+    { count: bBlkSafe, total: bTot, color: "#64748b", opacity: 0.75 },
+  ]);
+  const lBar = drawBar("live", 86, `${l.config_id || "opt-hybrid-tier0"}`, [
+    { count: t0, total: tot, color: "var(--emerald)", opacity: 0.92 },
+    { count: ctx, total: tot, color: "var(--color-accent)", opacity: 0.92 },
+    { count: blkSafe, total: tot, color: "#64748b", opacity: 0.75 },
+  ]);
+
+  const legend = `
+    <g font-size="9.5" fill="var(--text-secondary)">
+      <rect x="${padL}" y="142" width="10" height="10" rx="2" fill="var(--emerald)" />
+      <text x="${padL + 14}" y="150.5">Tier 0 Rules (${t0}/${tot}, ${((t0 / tot) * 100).toFixed(1)}% · ₹0 LLM)</text>
+      <rect x="${padL + 210}" y="142" width="10" height="10" rx="2" fill="var(--color-accent)" />
+      <text x="${padL + 224}" y="150.5">Tier 2 RAG+20b (${ctx}/${tot})</text>
+      <rect x="${padL}" y="162" width="10" height="10" rx="2" fill="var(--color-info)" opacity="0.78" />
+      <text x="${padL + 14}" y="170.5">Baseline 120b (${bLlm}/${bTot})</text>
+      <rect x="${padL + 210}" y="162" width="10" height="10" rx="2" fill="#64748b" opacity="0.75" />
+      <text x="${padL + 224}" y="170.5">Safety / Blocked (${blkSafe}/${tot})</text>
+    </g>`;
+
+  return `<svg class="analytics-chart-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Measured routing and Tier 0 turn mix">${bBar}${lBar}${legend}</svg>`;
 }
 
 function _renderAnalyticsCharts(run) {
@@ -3041,22 +3200,33 @@ function _renderAnalyticsCharts(run) {
     return;
   }
   sec.classList.remove("hidden");
-  if (sub) {
-    sub.textContent = `Derived strictly from ${run.dataset_name || run.id} (commit ${run.git_commit || "—"}, ${run.total_conversations || 0} conversations / ${run.total_turns || 0} turns, 0 model failovers).`;
-  }
   const b = run.baseline;
   const l = run.live;
+  const totFailovers = Number(b?.failover_count ?? 0) + Number(l?.failover_count ?? 0);
+  if (sub) {
+    sub.textContent = `Derived strictly from ${run.dataset_name || run.id} (commit ${run.git_commit || "—"}, ${run.total_conversations || 0} conversations / ${run.total_turns || 0} turns, ${totFailovers} model failovers).`;
+  }
+  const liveModelSuffix = l?.config_id === "opt-hybrid-tier0" ? "(20b + Tier 0)" : "(20b)";
   const legendHtml = `
     <div class="analytics-chart-legend">
       <span><i class="legend-swatch swatch-base"></i>${escapeHtml(b?.config_id || "baseline-v1")} (120b)</span>
-      <span><i class="legend-swatch swatch-live"></i>${escapeHtml(l?.config_id || "opt-norules-small")} (20b)</span>
+      <span><i class="legend-swatch swatch-live"></i>${escapeHtml(l?.config_id || "opt-hybrid-tier0")} ${liveModelSuffix}</span>
     </div>`;
+
+  const savPctStr =
+    run.savings?.direct_savings_pct !== null && run.savings?.direct_savings_pct !== undefined
+      ? `${Number(run.savings.direct_savings_pct).toFixed(1)}%`
+      : "—";
+  const paretoSub =
+    b && l && Number(l.turn_accuracy?.rate || 0) >= Number(b.turn_accuracy?.rate || 0)
+      ? `${l.config_id || "opt-hybrid-tier0"} matches/beats Baseline 120b at ${savPctStr} lower direct API cost`
+      : `Turn accuracy vs. measured direct API cost per query`;
 
   grid.innerHTML = `
     <div class="analytics-chart-card">
       <div class="analytics-chart-head">
         <div>
-          <div class="analytics-chart-title">Accuracy &amp; Citation Benchmark</div>
+          <div class="analytics-chart-title">Accuracy, Retrieval &amp; Safety Benchmark</div>
           <div class="analytics-chart-sub">Raw auto-graded pass rates across all ${Number(run.total_turns || 0)} held-out turns</div>
         </div>
         ${legendHtml}
@@ -3079,7 +3249,7 @@ function _renderAnalyticsCharts(run) {
       <div class="analytics-chart-head">
         <div>
           <div class="analytics-chart-title">Monthly Direct API Cost &amp; All-In Savings</div>
-          <div class="analytics-chart-sub">Projected at 10k, 50k &amp; 200k queries/mo (+₹${Number(run.scale_projections?.[0]?.fixed_infra_monthly_inr || 3000).toLocaleString("en-IN")}/mo server)</div>
+          <div class="analytics-chart-sub">Projected at 10k, 50k &amp; 200k queries/mo (+₹${Number(run.scale_projections?.[0]?.fixed_infra_monthly_inr || 3000).toLocaleString("en-IN")}/mo assumed server)</div>
         </div>
         ${legendHtml}
       </div>
@@ -3090,10 +3260,31 @@ function _renderAnalyticsCharts(run) {
       <div class="analytics-chart-head">
         <div>
           <div class="analytics-chart-title">Pareto Efficiency Frontier (Accuracy vs Cost)</div>
-          <div class="analytics-chart-sub">Live 20b strictly dominates Baseline 120b on both axes</div>
+          <div class="analytics-chart-sub">${escapeHtml(paretoSub)}</div>
         </div>
       </div>
       ${_buildParetoFrontierSvg(b, l, run.savings)}
+    </div>
+
+    <div class="analytics-chart-card">
+      <div class="analytics-chart-head">
+        <div>
+          <div class="analytics-chart-title">Direct Cost Split by Stage (Measured)</div>
+          <div class="analytics-chart-sub">Safety screen unchanged · LLM &amp; embedding spend cut by Tier 0 + 20b</div>
+        </div>
+        ${legendHtml}
+      </div>
+      ${_buildCostSplitSvg(b, l, run.savings)}
+    </div>
+
+    <div class="analytics-chart-card">
+      <div class="analytics-chart-head">
+        <div>
+          <div class="analytics-chart-title">Routing &amp; Tier 0 Execution Mix (Measured)</div>
+          <div class="analytics-chart-sub">Measured turn distribution across Tier 0 rules, RAG+LLM, and safety/blocked</div>
+        </div>
+      </div>
+      ${_buildTierMixSvg(b, l)}
     </div>`;
 }
 
@@ -4498,6 +4689,7 @@ function initAuthPortal() {
               password: $("authPassword").value,
               full_name: $("authFullName").value.trim(),
               role: state.authRole,
+              employee_grade: state.authRole === "employee" && $("authGrade") ? $("authGrade").value : undefined,
               department: $("authDept").value.trim() || "General",
               admin_code: $("authAdminCode").value.trim(),
             }

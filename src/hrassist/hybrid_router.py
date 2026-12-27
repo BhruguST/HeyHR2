@@ -135,17 +135,23 @@ def extract_user_facts(message: str) -> dict[str, bool]:
     return found
 
 
+_BUILTIN_DOMAINS: frozenset[str] = frozenset({
+    "reimbursement", "leave", "wfh", "posh", "workplace_conduct", "relocation", "probation_exit",
+})
+
+
 def affecting_earlier_user_facts(prior_user_facts: dict[str, Any] | None, domain: str) -> list[str]:
     """Return active user facts established in earlier turns that could alter an answer in `domain`."""
     if not prior_user_facts:
         return []
     dom = (domain or "").strip().lower()
+    is_custom_dom = bool(dom) and dom not in _BUILTIN_DOMAINS
     hits: list[str] = []
     for fk, val in prior_user_facts.items():
         if not val:
             continue
         affected = _USER_FACT_AFFECTED_DOMAINS.get(fk)
-        if affected is None or dom in affected:
+        if is_custom_dom or affected is None or dom in affected:
             hits.append(fk)
     return hits
 
@@ -640,6 +646,7 @@ def _identify_standalone_shape(
     ask_info: intent.AskAnalysis,
     *,
     account_grade: str | None = None,
+    custom_tier0_engines: dict[str, Any] | None = None,
 ) -> tuple[str | None, set[float], str]:
     """Match the entire message to ONE supported single-intent Tier 0 shape.
 
@@ -870,6 +877,18 @@ def _identify_standalone_shape(
             return "probation_exit:notice_fnf", set(), ""
         return None, set(), "contextual:unsupported_probation_exit_shape"
 
+    if custom_tier0_engines and routed_domain in custom_tier0_engines:
+        eng = custom_tier0_engines[routed_domain]
+        c_rule, c_reason = eng.match_standalone_rule(
+            norm_message,
+            ask_type=ask,
+            eff_grade=eff_grade,
+            frame_words=_FRAME_WORDS,
+        )
+        if c_rule is not None:
+            return f"custom:{routed_domain}:{c_rule.rule_id}", set(), ""
+        return None, set(), c_reason or "contextual:no_custom_rule_match"
+
     return None, set(), "contextual:unsupported_domain"
 
 
@@ -900,6 +919,7 @@ def decide_route(
     domain_versions: dict[str, str],
     account_grade: str | None = None,
     pq_resolved: bool = False,
+    custom_tier0_engines: dict[str, Any] | None = None,
 ) -> RouteDecision:
     """Zero-LLM local router choosing `STANDALONE` vs `CONTEXTUAL` (fail-safe to CONTEXTUAL)."""
     new_facts = extract_user_facts(norm_message)
@@ -1039,6 +1059,7 @@ def decide_route(
         fresh_state,
         ask_info,
         account_grade=account_grade,
+        custom_tier0_engines=custom_tier0_engines,
     )
     if shape_id is None:
         return RouteDecision(
@@ -1061,24 +1082,26 @@ def decide_route(
         )
 
     # Gate: EVERY substantive word in the message must be covered by the matched shape's positive vocab
-    consumed_city_words: set[str] = set()
-    if fresh_state.city_name:
-        consumed_city_words.update(_tokenize_alpha(fresh_state.city_name))
-    if routed_domain == "reimbursement":
-        cat_info = load_policy_city_catalog("reimbursement", ver)
-        for alias, (canon, _tier) in (cat_info.get("alias_to_entry") or {}).items():
-            if fresh_state.city_name and canon.lower() == fresh_state.city_name.lower():
-                consumed_city_words.update(_tokenize_alpha(alias))
+    # (Custom compiled Tier 0 rules already enforced positive token coverage against _FRAME_WORDS | rule.positive_vocab.)
+    if not shape_id.startswith("custom:"):
+        consumed_city_words: set[str] = set()
+        if fresh_state.city_name:
+            consumed_city_words.update(_tokenize_alpha(fresh_state.city_name))
+        if routed_domain == "reimbursement":
+            cat_info = load_policy_city_catalog("reimbursement", ver)
+            for alias, (canon, _tier) in (cat_info.get("alias_to_entry") or {}).items():
+                if fresh_state.city_name and canon.lower() == fresh_state.city_name.lower():
+                    consumed_city_words.update(_tokenize_alpha(alias))
 
-    leftover_tokens = _check_positive_token_coverage(norm_message, shape_id, consumed_city_words)
-    if leftover_tokens:
-        return RouteDecision(
-            route="CONTEXTUAL",
-            reason=f"contextual:unconsumed_qualifier:{','.join(leftover_tokens[:4])}",
-            topic_action=topic_action,
-            referenced_domain=routed_domain,
-            user_facts_detected=new_facts,
-        )
+        leftover_tokens = _check_positive_token_coverage(norm_message, shape_id, consumed_city_words)
+        if leftover_tokens:
+            return RouteDecision(
+                route="CONTEXTUAL",
+                reason=f"contextual:unconsumed_qualifier:{','.join(leftover_tokens[:4])}",
+                topic_action=topic_action,
+                referenced_domain=routed_domain,
+                user_facts_detected=new_facts,
+            )
 
     # If a new user fact was detected in this turn AND the matched shape does not directly model it,
     # route to CONTEXTUAL so the LLM incorporates that personal condition.
@@ -1124,7 +1147,7 @@ _DEADLINE_TIME_RE = re.compile(
     re.I,
 )
 _AMOUNT_VAL_RE = re.compile(
-    r"(?:rs\.?|inr|₹)\s*[\d,]+|\b\d+(?:\.\d+)?\s*(?:(?:days?|weeks?|months?|percent|hours?)\b|%)",
+    r"(?:rs\.?|inr|₹)\s*[\d,]+|\b\d+(?:\.\d+)?\s*(?:(?:days?|weeks?|months?|years?|percent|hours?)\b|%)",
     re.I,
 )
 

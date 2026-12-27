@@ -84,10 +84,12 @@ PG_CORE_DDL: tuple[str, ...] = (
         chunks_by_domain_json TEXT NOT NULL,
         reimb_rules_json TEXT,
         leave_rules_json TEXT,
+        custom_rules_json TEXT,
         updated_by TEXT NOT NULL DEFAULT 'system',
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
     """,
+    "ALTER TABLE heyhr_policy_state ADD COLUMN IF NOT EXISTS custom_rules_json TEXT",
     """
     CREATE TABLE IF NOT EXISTS heyhr_policy_snapshots (
         snapshot_id TEXT PRIMARY KEY,
@@ -225,6 +227,7 @@ CREATE TABLE IF NOT EXISTS heyhr_policy_state (
     chunks_by_domain_json TEXT NOT NULL,
     reimb_rules_json TEXT,
     leave_rules_json TEXT,
+    custom_rules_json TEXT,
     updated_by TEXT NOT NULL DEFAULT 'system',
     updated_at TEXT NOT NULL
 );
@@ -452,6 +455,10 @@ class NeonPersistenceStore:
                     self._dsn = None
             with self._connect_sqlite() as con:
                 con.executescript(SQLITE_CORE_DDL)
+                try:
+                    con.execute("ALTER TABLE heyhr_policy_state ADD COLUMN custom_rules_json TEXT")
+                except sqlite3.OperationalError:
+                    pass
                 con.commit()
             self._dsn = None
             self._backend = "sqlite_fallback"
@@ -904,6 +911,7 @@ class NeonPersistenceStore:
             "chunks_by_domain": json.loads(d["chunks_by_domain_json"] or "{}"),
             "reimb_rules": json.loads(d["reimb_rules_json"]) if d.get("reimb_rules_json") else None,
             "leave_rules": json.loads(d["leave_rules_json"]) if d.get("leave_rules_json") else None,
+            "custom_rules": json.loads(d["custom_rules_json"]) if d.get("custom_rules_json") else None,
             "updated_by": str(d.get("updated_by") or "system"),
             "updated_at": _iso(d.get("updated_at")),
         }
@@ -917,6 +925,7 @@ class NeonPersistenceStore:
         chunks_by_domain: dict[str, list[dict[str, Any]]],
         reimb_rules: dict[str, Any] | None,
         leave_rules: dict[str, Any] | None,
+        custom_rules: dict[str, Any] | None = None,
     ) -> int:
         """Insert initial policy state ONLY if no active row exists; returns current revision."""
         self._ensure_ready()
@@ -925,6 +934,7 @@ class NeonPersistenceStore:
         ch_j = json.dumps(chunks_by_domain, ensure_ascii=False)
         rr_j = json.dumps(reimb_rules, ensure_ascii=False) if reimb_rules is not None else None
         lr_j = json.dumps(leave_rules, ensure_ascii=False) if leave_rules is not None else None
+        cr_j = json.dumps(custom_rules, ensure_ascii=False) if custom_rules is not None else None
         if self._dsn:
             def _do(con):
                 con.execute(
@@ -932,11 +942,11 @@ class NeonPersistenceStore:
                     INSERT INTO heyhr_policy_state (
                         state_key, revision, active_version, source_file,
                         domain_versions_json, chunks_by_domain_json,
-                        reimb_rules_json, leave_rules_json, updated_by
-                    ) VALUES ('active', 1, %s, %s, %s, %s, %s, %s, 'system_seed')
+                        reimb_rules_json, leave_rules_json, custom_rules_json, updated_by
+                    ) VALUES ('active', 1, %s, %s, %s, %s, %s, %s, %s, 'system_seed')
                     ON CONFLICT (state_key) DO NOTHING
                     """,
-                    (str(active_version), source_file, dv_j, ch_j, rr_j, lr_j),
+                    (str(active_version), source_file, dv_j, ch_j, rr_j, lr_j, cr_j),
                 )
                 r = con.execute("SELECT revision FROM heyhr_policy_state WHERE state_key='active'").fetchone()
                 return int(r["revision"]) if r else 1
@@ -948,10 +958,10 @@ class NeonPersistenceStore:
                 INSERT OR IGNORE INTO heyhr_policy_state (
                     state_key, revision, active_version, source_file,
                     domain_versions_json, chunks_by_domain_json,
-                    reimb_rules_json, leave_rules_json, updated_by, updated_at
-                ) VALUES ('active', 1, ?, ?, ?, ?, ?, ?, 'system_seed', ?)
+                    reimb_rules_json, leave_rules_json, custom_rules_json, updated_by, updated_at
+                ) VALUES ('active', 1, ?, ?, ?, ?, ?, ?, ?, 'system_seed', ?)
                 """,
-                (str(active_version), source_file, dv_j, ch_j, rr_j, lr_j, now_iso),
+                (str(active_version), source_file, dv_j, ch_j, rr_j, lr_j, cr_j, now_iso),
             )
             con.commit()
             r = con.execute("SELECT revision FROM heyhr_policy_state WHERE state_key='active'").fetchone()
@@ -966,6 +976,7 @@ class NeonPersistenceStore:
         chunks_by_domain: dict[str, list[dict[str, Any]]],
         reimb_rules: dict[str, Any] | None,
         leave_rules: dict[str, Any] | None,
+        custom_rules: dict[str, Any] | None = None,
         updated_by: str = "admin",
     ) -> int:
         """Persist active policy state and atomically bump `revision` so all instances reload."""
@@ -975,6 +986,7 @@ class NeonPersistenceStore:
         ch_j = json.dumps(chunks_by_domain, ensure_ascii=False)
         rr_j = json.dumps(reimb_rules, ensure_ascii=False) if reimb_rules is not None else None
         lr_j = json.dumps(leave_rules, ensure_ascii=False) if leave_rules is not None else None
+        cr_j = json.dumps(custom_rules, ensure_ascii=False) if custom_rules is not None else None
         if self._dsn:
             row = self._pg_exec(
                 lambda con: con.execute(
@@ -982,8 +994,8 @@ class NeonPersistenceStore:
                     INSERT INTO heyhr_policy_state (
                         state_key, revision, active_version, source_file,
                         domain_versions_json, chunks_by_domain_json,
-                        reimb_rules_json, leave_rules_json, updated_by, updated_at
-                    ) VALUES ('active', 1, %s, %s, %s, %s, %s, %s, %s, NOW())
+                        reimb_rules_json, leave_rules_json, custom_rules_json, updated_by, updated_at
+                    ) VALUES ('active', 1, %s, %s, %s, %s, %s, %s, %s, %s, NOW())
                     ON CONFLICT (state_key) DO UPDATE SET
                         revision = heyhr_policy_state.revision + 1,
                         active_version = EXCLUDED.active_version,
@@ -992,11 +1004,12 @@ class NeonPersistenceStore:
                         chunks_by_domain_json = EXCLUDED.chunks_by_domain_json,
                         reimb_rules_json = EXCLUDED.reimb_rules_json,
                         leave_rules_json = EXCLUDED.leave_rules_json,
+                        custom_rules_json = EXCLUDED.custom_rules_json,
                         updated_by = EXCLUDED.updated_by,
                         updated_at = NOW()
                     RETURNING revision
                     """,
-                    (str(active_version), source_file, dv_j, ch_j, rr_j, lr_j, updated_by),
+                    (str(active_version), source_file, dv_j, ch_j, rr_j, lr_j, cr_j, updated_by),
                 ).fetchone()
             )
             return int(row["revision"])
@@ -1009,10 +1022,10 @@ class NeonPersistenceStore:
                 INSERT OR REPLACE INTO heyhr_policy_state (
                     state_key, revision, active_version, source_file,
                     domain_versions_json, chunks_by_domain_json,
-                    reimb_rules_json, leave_rules_json, updated_by, updated_at
-                ) VALUES ('active', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    reimb_rules_json, leave_rules_json, custom_rules_json, updated_by, updated_at
+                ) VALUES ('active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (next_rev, str(active_version), source_file, dv_j, ch_j, rr_j, lr_j, updated_by, now_iso),
+                (next_rev, str(active_version), source_file, dv_j, ch_j, rr_j, lr_j, cr_j, updated_by, now_iso),
             )
             con.commit()
             return next_rev

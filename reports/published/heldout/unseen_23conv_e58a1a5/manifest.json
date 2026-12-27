@@ -1,0 +1,24 @@
+{
+  "run_id": "run-20261227-133442-d11722",
+  "date_utc": "2026-12-27T13:34:42.083636+00:00",
+  "git_commit": "e58a1a5",
+  "dataset_path": "C:\\Users\\Bhrugu\\projects\\VVenturex\\tests\\data\\heyhr_unseen_questions.jsonl",
+  "dataset_sha256": "694c7600cd554916fb8d694b324bd2fcab001bfde4764a54071406872454e222",
+  "dataset_split": "heldout",
+  "total_conversations": 23,
+  "total_turns": 41,
+  "configs": [
+    "baseline-v1",
+    "opt-hybrid-tier0"
+  ],
+  "price_date": "2026-12-07",
+  "models": {
+    "guardrail": "groq/openai/gpt-oss-20b",
+    "small": "groq/openai/gpt-oss-20b",
+    "large": "groq/openai/gpt-oss-120b",
+    "embed": "gemini/gemini-embedding-001"
+  },
+  "status": "completed",
+  "updated_utc": "2026-12-27T13:50:43.555305+00:00",
+  "interrupted_at": null
+}

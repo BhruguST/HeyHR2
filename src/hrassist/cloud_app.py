@@ -39,6 +39,7 @@ from . import (
     cloud_rag,
     compliance,
     config,
+    custom_tier0_rules,
     eval_v2,
     guardrails,
     handbook,
@@ -292,6 +293,7 @@ class CloudRuntime:
         self.source_file: str = "master_policy_v1.0.md"
         self.reimb_rules: RulesEngine | None = None
         self.leave_rules: LeaveRulesEngine | None = None
+        self.custom_tier0_rules: dict[str, custom_tier0_rules.CustomTier0Engine] = {}
         self.cache_entries: list[dict[str, Any]] = []
         self.faqs_by_domain: dict[str, list[dict[str, Any]]] = {}
         self.sessions: dict[str, SessionState] = {}
@@ -336,6 +338,17 @@ class CloudRuntime:
             self.leave_rules = LeaveRulesEngine(version=ls.policy_version, rule_set=ls)
         else:
             self.leave_rules = None
+        self.custom_tier0_rules = {}
+        raw_custom = row.get("custom_rules") or {}
+        if isinstance(raw_custom, dict):
+            for cdom, cpayload in raw_custom.items():
+                if cdom in self.chunks_by_domain and isinstance(cpayload, dict):
+                    try:
+                        crs = custom_tier0_rules.CustomDomainRuleSet.model_validate(cpayload)
+                        self.custom_tier0_rules[cdom] = custom_tier0_rules.CustomTier0Engine(crs)
+                    except Exception:
+                        pass
+        self._ensure_custom_tier0_rules()
         self.cache_entries = []
         self._load_default_faqs()
         self.rag.ensure_indexed(
@@ -345,6 +358,24 @@ class CloudRuntime:
             domain_versions=self.domain_versions,
         )
         self._loaded_policy_revision = int(row.get("revision") or 0)
+
+    def _serialize_custom_rules(self) -> dict[str, Any]:
+        return {
+            dom: eng.rule_set.model_dump()
+            for dom, eng in self.custom_tier0_rules.items()
+            if dom in self.chunks_by_domain
+        }
+
+    def _ensure_custom_tier0_rules(self) -> None:
+        """Guarantee every active custom domain (outside the 7 built-ins) has compiled Tier 0 rules."""
+        for dom in list(self.custom_tier0_rules.keys()):
+            if dom not in self.chunks_by_domain or dom in policy_rules.ALL_TIER0_DOMAINS:
+                self.custom_tier0_rules.pop(dom, None)
+        for dom, chs in self.chunks_by_domain.items():
+            if dom not in policy_rules.ALL_TIER0_DOMAINS and dom not in self.custom_tier0_rules and chs:
+                ver = self.domain_versions.get(dom, self.active_version)
+                crs = custom_tier0_rules.compile_deterministic_custom_rules(dom, chs, version=ver)
+                self.custom_tier0_rules[dom] = custom_tier0_rules.CustomTier0Engine(crs)
 
     def _hydrate_or_seed_policy_from_db(self) -> None:
         if not self._use_policy_db():
@@ -361,6 +392,7 @@ class CloudRuntime:
                 chunks_by_domain=self.chunks_by_domain,
                 reimb_rules=self.reimb_rules.rules.model_dump() if (self.reimb_rules and self.reimb_rules.rules) else None,
                 leave_rules=self.leave_rules.rules.model_dump() if (self.leave_rules and self.leave_rules.rules) else None,
+                custom_rules=self._serialize_custom_rules() or None,
             )
         except Exception:
             pass
@@ -375,6 +407,7 @@ class CloudRuntime:
             chunks_by_domain=self.chunks_by_domain,
             reimb_rules=self.reimb_rules.rules.model_dump() if (self.reimb_rules and self.reimb_rules.rules) else None,
             leave_rules=self.leave_rules.rules.model_dump() if (self.leave_rules and self.leave_rules.rules) else None,
+            custom_rules=self._serialize_custom_rules() or None,
             updated_by=updated_by,
         )
         self._loaded_policy_revision = rev
@@ -489,6 +522,7 @@ class CloudRuntime:
                 self.leave_rules = LeaveRulesEngine(version=lv, chunks=self.chunks_by_domain["leave"])
         else:
             self.leave_rules = None
+        self._ensure_custom_tier0_rules()
 
     def _load_default_faqs(self):
         self.cache_entries = []
@@ -529,6 +563,7 @@ class CloudRuntime:
             "chunks_by_domain": copy.deepcopy(self.chunks_by_domain),
             "reimb_rules": self.reimb_rules.rules.model_dump() if (self.reimb_rules and self.reimb_rules.rules) else None,
             "leave_rules": self.leave_rules.rules.model_dump() if (self.leave_rules and self.leave_rules.rules) else None,
+            "custom_rules": self._serialize_custom_rules(),
             "cache_entries": [
                 {k: (sorted(v) if isinstance(v, set) else v) for k, v in e.items()}
                 for e in self.cache_entries
@@ -558,6 +593,16 @@ class CloudRuntime:
             self.leave_rules = LeaveRulesEngine(version=ls.policy_version, rule_set=ls)
         else:
             self.leave_rules = None
+        self.custom_tier0_rules = {}
+        if isinstance(snap_state.get("custom_rules"), dict):
+            for cdom, cpayload in snap_state["custom_rules"].items():
+                if cdom in self.chunks_by_domain and isinstance(cpayload, dict):
+                    try:
+                        crs = custom_tier0_rules.CustomDomainRuleSet.model_validate(cpayload)
+                        self.custom_tier0_rules[cdom] = custom_tier0_rules.CustomTier0Engine(crs)
+                    except Exception:
+                        pass
+        self._ensure_custom_tier0_rules()
 
         if snap_state.get("faqs_by_domain") is not None:
             self.faqs_by_domain = {
@@ -731,6 +776,14 @@ class CloudRuntime:
         elif policy_rules.ExtendedPolicyRulesEngine.supports(dom):
             # Extended Tier 0 engine parses directly from updated chunks_by_domain[dom]
             rules_updated = True
+        else:
+            # Dynamically recompile Tier 0 rules for any custom uploaded policy domain
+            crs = custom_tier0_rules.compile_deterministic_custom_rules(dom, self.chunks_by_domain[dom], version=ver_after)
+            out_dir = TMP_ROOT / "domains" / dom
+            out_dir.mkdir(parents=True, exist_ok=True)
+            (out_dir / f"rules_v{ver_after}.json").write_text(crs.model_dump_json(indent=2), encoding="utf-8")
+            self.custom_tier0_rules[dom] = custom_tier0_rules.CustomTier0Engine(crs)
+            rules_updated = bool(crs.rules)
 
         self.domain_versions[dom] = ver_after
         self.active_version = ver_after
@@ -1681,6 +1734,7 @@ class CloudRuntime:
                 domain_versions=self.domain_versions,
                 account_grade=acct_grade,
                 pq_resolved=pq_resolved,
+                custom_tier0_engines=self.custom_tier0_rules,
             )
             route_label = route_dec.route
             route_reason = route_dec.reason
@@ -1762,6 +1816,15 @@ class CloudRuntime:
                         ask_type=ask_info.ask_type,
                         recent_turns=[],
                         default_grade=acct_grade,
+                    )
+                elif routed_domain in self.custom_tier0_rules:
+                    t0_hit = self.custom_tier0_rules[routed_domain].evaluate(
+                        norm_message,
+                        chunks=dom_chunks_t0,
+                        ask_type=ask_info.ask_type,
+                        grade=t0_state.grade or acct_grade,
+                        matched_shape=route_dec.matched_shape,
+                        frame_words=hybrid_router._FRAME_WORDS,
                     )
                 elif routed_domain == "reimbursement" and self.reimb_rules is not None:
                     cand_hit = self.reimb_rules.evaluate(norm_message, t0_state, ask_type=ask_info.ask_type)
@@ -3091,6 +3154,7 @@ class CloudRuntime:
         # Drop removed domains
         for rem in diff["removed_policies"]:
             self.domain_versions.pop(rem["domain"], None)
+            self.custom_tier0_rules.pop(rem["domain"], None)
             self.invalidate_domain_cache(rem["domain"])
 
         # Recompile rules ONLY for changed/new domains
@@ -3123,13 +3187,33 @@ class CloudRuntime:
             self.leave_rules = LeaveRulesEngine(version=ver_after, rule_set=lrs)
             rules_compiled["leave"] = {"compiled": True, "rules_count": 6, "cost_inr": 0.0}
 
-        # Auto-prewarm instant ₹0 Tier 1 FAQs for ANY newly added or updated custom/social/WFH/etc. policies!
+        # Compile Tier 0 rules + prewarm Tier 1 FAQs for EVERY changed/newly added policy domain!
         for dom in diff["domains_requiring_reindex"]:
             if dom not in ("reimbursement", "leave") and dom in self.chunks_by_domain:
                 auto_faqs = handbook.synthesize_custom_policy_faqs(dom, self.chunks_by_domain[dom])
                 for fq in auto_faqs:
                     self.cache_put(fq["q"], dom, ver_after, fq["a"], fq["source_clause"], category="faq")
-                rules_compiled[dom] = {"compiled": False, "auto_faqs_prewarmed": len(auto_faqs), "cost_inr": 0.0}
+                if policy_rules.ExtendedPolicyRulesEngine.supports(dom):
+                    rules_compiled[dom] = {
+                        "compiled": True,
+                        "mode": "extended_tier0_dynamic",
+                        "rules_count": len(self.chunks_by_domain[dom]),
+                        "auto_faqs_prewarmed": len(auto_faqs),
+                        "cost_inr": 0.0,
+                    }
+                else:
+                    crs, cinfo = custom_tier0_rules.compile_custom_domain_rules(
+                        dom,
+                        self.chunks_by_domain[dom],
+                        version=ver_after,
+                        use_llm=compile_rules,
+                    )
+                    out_dir = TMP_ROOT / "domains" / dom
+                    out_dir.mkdir(parents=True, exist_ok=True)
+                    (out_dir / f"rules_v{ver_after}.json").write_text(crs.model_dump_json(indent=2), encoding="utf-8")
+                    self.custom_tier0_rules[dom] = custom_tier0_rules.CustomTier0Engine(crs)
+                    total_cost += float(cinfo.get("cost_inr", 0.0))
+                    rules_compiled[dom] = {**cinfo, "auto_faqs_prewarmed": len(auto_faqs)}
 
         self._reload_all_rules()
         rag_idx_info = self.rag.ensure_indexed(

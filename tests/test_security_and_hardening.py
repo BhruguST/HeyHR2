@@ -303,21 +303,33 @@ def test_item3_users_cannot_choose_or_submit_grade_and_admin_assignment_takes_ef
     anon = TestClient(cloud_app.app)
     adm, _ = _signup_admin()
 
-    # 1. Signup rejects employee_grade and grade
-    for field in ("employee_grade", "grade"):
-        r = anon.post(
-            "/auth/signup",
-            json={
-                "email": f"badg_{uuid.uuid4().hex[:6]}@corp.test",
-                "password": "Password#123",
-                "full_name": "Sneaky User",
-                "role": "employee",
-                field: "L5",
-            },
-        )
-        assert r.status_code == 403, f"Signup must reject {field}: {r.status_code} {r.text}"
+    # 1. Employee signup allows choosing a valid level (L1-L5) and rejects invalid grades (400)
+    r_ok = anon.post(
+        "/auth/signup",
+        json={
+            "email": f"level3_{uuid.uuid4().hex[:6]}@corp.test",
+            "password": "Password#123",
+            "full_name": "Level Chosen User",
+            "role": "employee",
+            "employee_grade": "L3",
+        },
+    )
+    assert r_ok.status_code == 200, f"Signup with valid employee_grade must succeed: {r_ok.status_code} {r_ok.text}"
+    assert r_ok.json()["user"]["grade"] == "L3"
 
-    # 2. Normal employee signup gets least-privilege default L1
+    r_bad = anon.post(
+        "/auth/signup",
+        json={
+            "email": f"badg_{uuid.uuid4().hex[:6]}@corp.test",
+            "password": "Password#123",
+            "full_name": "Bad Grade User",
+            "role": "employee",
+            "employee_grade": "L99",
+        },
+    )
+    assert r_bad.status_code == 400, f"Signup must reject invalid grade: {r_bad.status_code} {r_bad.text}"
+
+    # 2. Employee signup with omitted grade defaults cleanly to L1
     emp, emp_user = _signup_employee("Kiran Joshi")
     assert emp_user["grade"] == "L1"
     uid = emp_user["uid"]

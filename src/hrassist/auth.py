@@ -646,6 +646,7 @@ class AuthStore:
         password: str,
         full_name: str,
         role: str,
+        employee_grade: str | None = None,
         department: str = "General",
         admin_code: str = "",
         ip_addr: str = "",
@@ -671,8 +672,16 @@ class AuthStore:
         if self.get_user_by_email(em):
             raise ValueError("An account with this email already exists. Please sign in instead.")
 
-        # Employees cannot choose their own grade at signup — assign least-privilege default until Admin updates it.
-        grade = DEFAULT_ADMIN_GRADE if r == "admin" else DEFAULT_EMPLOYEE_GRADE
+        if r == "admin":
+            grade = DEFAULT_ADMIN_GRADE
+        else:
+            chosen_grade = (employee_grade or "").strip().upper()
+            if chosen_grade:
+                if chosen_grade not in VALID_GRADES:
+                    raise ValueError(f"Invalid employee grade '{employee_grade}'. Must be one of {', '.join(VALID_GRADES)}.")
+                grade = chosen_grade
+            else:
+                grade = DEFAULT_EMPLOYEE_GRADE
         dept = (department or ("HR Operations" if r == "admin" else "General")).strip()[:60]
         uid = f"usr-{uuid.uuid4().hex[:10]}"
         self._insert_user(
@@ -966,19 +975,16 @@ def register_auth_middleware_and_routes(app, *, get_active_policies_fn):
     def auth_signup(body: SignupIn, request: Request, response: Response):
         if not auth_secret_configured():
             raise HTTPException(status_code=503, detail="Authentication is disabled: AUTH_SECRET environment variable is not configured.")
-        if body.employee_grade is not None or body.grade is not None:
-            raise HTTPException(
-                status_code=403,
-                detail="Users cannot choose or submit their own grade at signup. Grades are assigned by an administrator.",
-            )
         ip = request.client.host if request.client else ""
         _check_auth_rate_limit(f"signup:{ip}")
+        chosen_grade = body.employee_grade if body.employee_grade is not None else body.grade
         try:
             user = get_auth_store().signup(
                 email=body.email,
                 password=body.password,
                 full_name=body.full_name,
                 role=body.role,
+                employee_grade=chosen_grade,
                 department=body.department,
                 admin_code=body.admin_code,
                 ip_addr=ip,

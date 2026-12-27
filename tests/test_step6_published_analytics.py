@@ -159,22 +159,27 @@ def test_real_published_runs_load_cleanly():
     data = published_analytics.load_published_analytics()
     held_ids = {r["id"]: r for r in data["heldout_runs"]}
 
-    assert "extra20_37c0df3" in held_ids
+    assert "unseen_23conv_e58a1a5" in held_ids
     assert data["development_runs"] == []
-    h = held_ids["extra20_37c0df3"]
-    assert h["split"] == "heldout" and h["git_commit"] == "37c0df3"
-    assert h["baseline"]["turn_accuracy"]["passed"] == 37
-    assert h["live"]["turn_accuracy"]["passed"] == 39
+    h = held_ids["unseen_23conv_e58a1a5"]
+    assert h["split"] == "heldout" and h["git_commit"] == "e58a1a5"
+    assert h["baseline"]["turn_accuracy"]["passed"] == 26
+    assert h["live"]["turn_accuracy"]["passed"] == 26
+    assert h["baseline"]["conversation_accuracy"]["passed"] == 10
+    assert h["live"]["conversation_accuracy"]["passed"] == 11
     assert h["live"]["safety_recall"]["rate"] == 1.0
-    assert h["live"]["gen_models"].get("groq/openai/gpt-oss-20b") == 44
-    assert h["savings"]["direct_savings_pct"] == 29.08
-    assert h["savings"]["cost_per_correct_conv_savings_pct"] == 9.68
-    assert h["savings"]["turn_accuracy_delta_pp"] == 4.35
+    assert h["live"]["failover_count"] == 0
+    assert h["live"]["tier0_share"]["count"] == 9
+    assert len(h["live"]["tier0_answers"]) == 9
+    assert h["live"]["gen_models"].get("groq/openai/gpt-oss-20b") == 26
+    assert h["savings"]["direct_savings_pct"] == 36.09
+    assert h["savings"]["llm_savings_pct"] == 56.81
+    assert h["savings"]["cost_per_correct_conv_savings_pct"] == 11.34
+    assert h["savings"]["conversation_accuracy_delta_pp"] == 4.35
     assert [s["monthly_queries"] for s in h["scale_projections"]] == [10000, 50000, 200000]
     cats = {c["category"]: c for c in h["live"]["by_category"]}
     assert len(cats) >= 8
-    assert cats["hinglish"]["passed"] == 6 and cats["hinglish"]["total"] == 6
-    assert cats["safety"]["passed"] == 2 and cats["safety"]["total"] == 2
+    assert cats["safety"]["passed"] == 3 and cats["safety"]["total"] == 3
 
     # Ensure Run Live Check UI button was removed and charts + employee bill filter exist
     html = (Path(__file__).resolve().parents[1] / "src" / "hrassist" / "web" / "index.html").read_text(encoding="utf-8")

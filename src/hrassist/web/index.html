@@ -152,10 +152,16 @@
               <span>Department</span>
               <input type="text" id="authDept" value="Engineering" placeholder="e.g. Engineering, Finance" />
             </label>
-            <div class="field">
-              <span>Employee Grade</span>
-              <div class="muted" style="font-size:0.78rem; padding:10px 2px 0">Assigned by HR Admin after signup</div>
-            </div>
+            <label class="field">
+              <span>Employee Level (Grade)</span>
+              <select id="authGrade" aria-label="Employee Level (Grade)">
+                <option value="L1">L1 — Associate / Analyst</option>
+                <option value="L2">L2 — Senior Associate</option>
+                <option value="L3" selected>L3 — Lead / Manager</option>
+                <option value="L4">L4 — Senior Manager / Director</option>
+                <option value="L5">L5 — VP / Executive</option>
+              </select>
+            </label>
           </div>
 
           <label class="field hidden" id="authAdminCodeField">
