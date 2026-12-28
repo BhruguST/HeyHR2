@@ -104,16 +104,18 @@ def _parse_invoice_date(text: str) -> date | None:
                 return date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
             except ValueError:
                 pass
-        m = re.search(r"\b(\d{1,2})[-/](\d{1,2})[-/](20\d{2})\b", ln)
+        m = re.search(r"\b(\d{1,2})[-/](\d{1,2})[-/](20\d{2}|\d{2})\b", ln)
         if m:
-            d, mo, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
-            try:
-                return date(y, mo, d)
-            except ValueError:
+            d, mo, y_raw = int(m.group(1)), int(m.group(2)), m.group(3)
+            y = int(y_raw) if len(y_raw) == 4 else (2000 + int(y_raw))
+            if 2000 <= y <= 2040:
                 try:
-                    return date(y, d, mo)
+                    return date(y, mo, d)
                 except ValueError:
-                    pass
+                    try:
+                        return date(y, d, mo)
+                    except ValueError:
+                        pass
         m = re.search(r"\b(\d{1,2})[\s\-]+([A-Za-z]{3,9})[\s\-,]+(20\d{2})\b", ln)
         if m:
             mon = _MONTHS.get(m.group(2).lower())
@@ -504,6 +506,14 @@ def check_gstin(
 
     gstin = fields.get("gstin")
     if not gstin:
+        if eb.used_ocr:
+            return {
+                "id": "gstin",
+                "label": "GSTIN & tax split",
+                "weight": w,
+                "status": "not_checked",
+                "reason": "Bill appears to charge GST, but GSTIN could not be read reliably from the image.",
+            }
         return {
             "id": "gstin",
             "label": "GSTIN & tax split",
