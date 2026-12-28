@@ -84,6 +84,18 @@ PG_WORKSPACE_DDL = (
     )
     """,
     """
+    CREATE TABLE IF NOT EXISTS heyhr_n8n_events (
+        event_id TEXT PRIMARY KEY,
+        workflow TEXT NOT NULL,
+        event_type TEXT NOT NULL,
+        mode TEXT NOT NULL DEFAULT 'local_only',
+        delivered BOOLEAN NOT NULL DEFAULT FALSE,
+        latency_ms DOUBLE PRECISION NOT NULL DEFAULT 0,
+        summary TEXT DEFAULT '',
+        ts TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+    """,
+    """
     CREATE TABLE IF NOT EXISTS heyhr_leave_ledger (
         leave_id TEXT PRIMARY KEY,
         user_id TEXT NOT NULL,
@@ -174,6 +186,16 @@ CREATE TABLE IF NOT EXISTS heyhr_bill_checks (
     result_json TEXT NOT NULL,
     checked_by TEXT DEFAULT '',
     checked_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS heyhr_n8n_events (
+    event_id TEXT PRIMARY KEY,
+    workflow TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    mode TEXT NOT NULL DEFAULT 'local_only',
+    delivered INTEGER NOT NULL DEFAULT 0,
+    latency_ms REAL NOT NULL DEFAULT 0,
+    summary TEXT DEFAULT '',
+    ts TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS heyhr_leave_ledger (
     leave_id TEXT PRIMARY KEY,
@@ -720,6 +742,60 @@ class WorkspaceStore:
                 "vendor_name": r["b_vendor"] or r["vendor_name"],
                 "invoice_number": r["b_inv"] or r["invoice_number"],
             })
+        return out
+
+    # -------------------- PERSISTED N8N WORKFLOW EVENTS (REDACTED) --------------------
+    def record_n8n_event(self, rec: dict[str, Any]) -> None:
+        """Persist redacted workflow event metadata so Admin Recent Activity works across Vercel instances."""
+        self._ensure_ready()
+        eid = f"N8N-{uuid.uuid4().hex[:10].upper()}"
+        now_iso = str(rec.get("ts") or datetime.now(timezone.utc).isoformat())
+        vals = (
+            eid,
+            str(rec.get("workflow") or ""),
+            str(rec.get("event_type") or "alert"),
+            str(rec.get("mode") or "local_only"),
+            bool(rec.get("delivered")),
+            float(rec.get("latency_ms") or 0.0),
+            str(rec.get("summary") or "")[:300],
+        )
+        if self._dsn:
+            with self._connect_pg(self._dsn) as con:
+                con.execute(
+                    """
+                    INSERT INTO heyhr_n8n_events (event_id, workflow, event_type, mode, delivered, latency_ms, summary)
+                    VALUES (%s,%s,%s,%s,%s,%s,%s)
+                    """,
+                    vals,
+                )
+        else:
+            with self._connect_sqlite() as con:
+                con.execute(
+                    """
+                    INSERT INTO heyhr_n8n_events (event_id, workflow, event_type, mode, delivered, latency_ms, summary, ts)
+                    VALUES (?,?,?,?,?,?,?,?)
+                    """,
+                    (*vals, now_iso),
+                )
+                con.commit()
+
+    def list_n8n_events(self, limit: int = 20) -> list[dict[str, Any]]:
+        self._ensure_ready()
+        ph = "%s" if self._dsn else "?"
+        sql = f"SELECT event_id, workflow, event_type, mode, delivered, latency_ms, summary, ts FROM heyhr_n8n_events ORDER BY ts DESC LIMIT {ph}"
+        if self._dsn:
+            with self._connect_pg(self._dsn) as con:
+                rows = con.execute(sql, (limit,)).fetchall()
+        else:
+            with self._connect_sqlite() as con:
+                rows = con.execute(sql, (limit,)).fetchall()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            d = dict(r)
+            d["delivered"] = bool(d.get("delivered"))
+            if hasattr(d.get("ts"), "isoformat"):
+                d["ts"] = d["ts"].isoformat()
+            out.append(d)
         return out
 
     # -------------------- LEAVE WALLET & APPLICATIONS --------------------

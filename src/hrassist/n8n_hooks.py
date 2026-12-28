@@ -55,6 +55,14 @@ def verify_inbound_webhook_secret(provided_secret: str | None) -> bool:
     return hmac.compare_digest(provided_secret.strip(), expected)
 
 
+def _persist_event_best_effort(rec: dict[str, Any]) -> None:
+    try:
+        from . import workspace_store
+        workspace_store.get_workspace_store().record_n8n_event(rec)
+    except Exception:
+        pass
+
+
 def fire_n8n_webhook(workflow_slug: str, event_type: str, payload: dict[str, Any]) -> dict[str, Any]:
     """Dispatch an outbound webhook to n8n asynchronously so request hot-paths never block."""
     base = webhook_base_url()
@@ -80,6 +88,7 @@ def fire_n8n_webhook(workflow_slug: str, event_type: str, payload: dict[str, Any
         }
         _WEBHOOK_LOG.insert(0, rec)
         del _WEBHOOK_LOG[40:]
+        _persist_event_best_effort(rec)
         return rec
 
     url = f"{base}/{workflow_slug}"
@@ -103,6 +112,7 @@ def fire_n8n_webhook(workflow_slug: str, event_type: str, payload: dict[str, Any
     }
     _WEBHOOK_LOG.insert(0, rec)
     del _WEBHOOK_LOG[40:]
+    _persist_event_best_effort(rec)
 
     def _deliver():
         t0 = time.perf_counter()
@@ -144,4 +154,11 @@ def emit_wellbeing_hr_alert(event_type: str, payload: dict[str, Any]) -> dict[st
 
 
 def get_webhook_log(limit: int = 20) -> list[dict[str, Any]]:
+    try:
+        from . import workspace_store
+        persisted = workspace_store.get_workspace_store().list_n8n_events(limit)
+        if persisted:
+            return persisted[:limit]
+    except Exception:
+        pass
     return _WEBHOOK_LOG[:limit]
