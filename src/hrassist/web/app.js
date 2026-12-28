@@ -2530,6 +2530,7 @@ const CLIENT_WORKFLOW_NAMES = {
   "nw1-approval-escalation": "Approval Routing",
   "nw2-policy-sync-notify": "Policy Update Broadcast",
   "nw3-escalation-alerts": "HR Escalations & Safety Alerts",
+  "nw4-wellbeing-hr-alert": "Wellbeing & Crisis HR Alerts",
 };
 
 const CLIENT_EVENT_LABELS = {
@@ -2542,6 +2543,7 @@ const CLIENT_EVENT_LABELS = {
   unified_handbook_uploaded: "New HR handbook activated",
   hr_question_escalated: "Employee question escalated to HR",
   guardrail_block: "Security guardrail blocked request",
+  employee_emotional_distress: "Confidential wellbeing alert sent to HR",
 };
 
 async function loadN8nStatus() {
