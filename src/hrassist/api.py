@@ -469,6 +469,18 @@ def _run_chat_pg(
         con=con,
     )
     if safety_res is not None:
+        if safety_res.get("safety_kind") == "self_harm":
+            n8n_hooks.emit_wellbeing_hr_alert(
+                "employee_emotional_distress",
+                {
+                    "session_id": session_id,
+                    "safety_kind": "self_harm",
+                    "severity": "CRITICAL",
+                    "trigger_source": "local_fuzzy",
+                    "helplines_shown": True,
+                    "summary": "Employee triggered confidential crisis-support response (raw message redacted).",
+                },
+            )
         con.close()
         return safety_res
 
@@ -490,6 +502,18 @@ def _run_chat_pg(
             latency_ms=screen_res.latency_ms,
             con=con,
         )
+        if screen_res.safety_kind == "self_harm":
+            n8n_hooks.emit_wellbeing_hr_alert(
+                "employee_emotional_distress",
+                {
+                    "session_id": session_id,
+                    "safety_kind": "self_harm",
+                    "severity": "CRITICAL",
+                    "trigger_source": "llm_screen",
+                    "helplines_shown": True,
+                    "summary": "Employee triggered confidential crisis-support response (raw message redacted).",
+                },
+            )
         con.close()
         return res_safety
     gc = _safe_llm_cost_pg(screen_res.model, screen_res.in_tokens, screen_res.out_tokens) if screen_res.source != "regex" else 0.0
@@ -1066,6 +1090,7 @@ def admin_n8n_status():
             {"id": "NW1", "slug": "nw1-approval-escalation", "role": "In-chat approval requests & authenticated manager approve/reject callbacks"},
             {"id": "NW2", "slug": "nw2-policy-sync-notify", "role": "Inline rule/clause edit diff broadcast & unified handbook changelog"},
             {"id": "NW3", "slug": "nw3-escalation-alerts", "role": "Unanswered HR escalations (auto-cache loop) & security guardrail incident alerts"},
+            {"id": "NW4", "slug": "nw4-wellbeing-hr-alert", "role": "Redacted urgent HR wellbeing alerts when an employee triggers crisis/emotional-distress support"},
         ],
         "recent_events": n8n_hooks.get_webhook_log(20),
     }
@@ -1937,6 +1962,11 @@ def validate_sample_bill(body: SampleBillIn, request: Request):
 @app.get("/admin/reimbursements/validations")
 def admin_list_bill_validations(status: str | None = None):
     all_vals = _merge_claims_for_admin_pg(100)
+    checks_map: dict[str, dict[str, Any]] = {}
+    try:
+        checks_map = workspace_store.get_workspace_store().list_bill_checks()
+    except Exception:
+        pass
     counts = {"total": len(all_vals), "pending": 0, "approved": 0, "rejected": 0}
     normalized: list[dict[str, Any]] = []
     for v in all_vals:
@@ -1952,10 +1982,37 @@ def admin_list_bill_validations(status: str | None = None):
         item["review_status"] = st
         if item.get("has_file") and item.get("validation_id"):
             item.setdefault("file_url", f"/admin/reimbursements/validations/{item['validation_id']}/file")
+        if item.get("validation_id") in checks_map:
+            item["bill_check"] = checks_map[item["validation_id"]]
         normalized.append(item)
     st_filter = (status or "").strip().upper()
     filtered = [x for x in normalized if x["status"] == st_filter] if st_filter in ("PENDING", "APPROVED", "REJECTED") else normalized
     return {"validator_disabled": True, "counts": counts, "validations": filtered}
+
+
+@app.post("/admin/reimbursements/validations/{validation_id}/check")
+def admin_check_bill(validation_id: str, request: Request):
+    """Admin-only deterministic (NO AI) bill check. Results stored in separate `heyhr_bill_checks` table."""
+    admin_user = auth.require_admin(request)
+    ws = workspace_store.get_workspace_store()
+    frec = ws.get_claim_file(validation_id)
+    if not frec or not frec.get("file_bytes"):
+        raise HTTPException(status_code=404, detail="Uploaded bill file not found.")
+    from .bill_check import run_bill_check  # lazy import so chat routes pay zero OCR/QR overhead
+    others = ws.list_other_claim_fingerprints(validation_id)
+    res = run_bill_check(
+        validation_id=validation_id,
+        raw_bytes=frec["file_bytes"],
+        filename=str(frec.get("filename") or "bill"),
+        content_type=str(frec.get("content_type") or ""),
+        other_claims=others,
+    )
+    saved = ws.save_bill_check(
+        validation_id,
+        res,
+        checked_by=admin_user.get("name") or admin_user.get("email") or "HR Admin",
+    )
+    return {"checked": True, "bill_check": saved}
 
 
 @app.get("/admin/reimbursements/validations/{validation_id}/file")

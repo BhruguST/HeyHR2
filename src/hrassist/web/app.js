@@ -3713,6 +3713,95 @@ async function openBillFullPreview(bill) {
   openAccessibleModal(modal, $("closeBillImageModalBtn"));
 }
 
+async function checkSubmittedBill(validationId, btnEl) {
+  if (!validationId) return;
+  const origText = btnEl ? btnEl.textContent : "Check bill";
+  if (btnEl) {
+    btnEl.disabled = true;
+    btnEl.textContent = "Checking...";
+  }
+  setEmblemBusy(true);
+  try {
+    const r = await fetch(`/admin/reimbursements/validations/${encodeURIComponent(validationId)}/check`, {
+      method: "POST",
+    });
+    let d = null;
+    try { d = await r.json(); } catch (_) {}
+    if (!r.ok) throw new Error((d && d.detail) || "Could not run deterministic bill check.");
+    const bc = d && d.bill_check;
+    const msg = bc && bc.score !== null && bc.score !== undefined
+      ? `Bill check: ${bc.score}% — ${bc.opinion}`
+      : `Bill check: ${(bc && bc.opinion) || "Cannot judge"}`;
+    showToast(msg, bc && bc.opinion === "Suspicious" ? "err" : "ok");
+    await loadValidatedBillsHistory();
+  } catch (err) {
+    showToast(err.message || "Bill check failed", "err");
+  } finally {
+    setEmblemBusy(false);
+    if (btnEl) {
+      btnEl.disabled = false;
+      btnEl.textContent = origText;
+    }
+  }
+}
+
+function renderBillCheckPanel(bc) {
+  if (!bc) return "";
+  const op = String(bc.opinion || "Cannot judge");
+  const opCls =
+    op === "No red flags"
+      ? "check-PASS"
+      : op === "Suspicious"
+        ? "check-FAIL"
+        : "check-WARN";
+  const scoreTxt = bc.score !== null && bc.score !== undefined ? `${bc.score}%` : "No score";
+  const disclaimer =
+    bc.disclaimer ||
+    "This score shows the share of automated checks passed, not the probability that the bill is real.";
+  const capHtml =
+    Array.isArray(bc.cap_triggers) && bc.cap_triggers.length
+      ? `<div class="cell-sub" style="color:var(--red,#b91c1c);margin-top:4px">${bc.cap_triggers.map((t) => escapeHtml(t)).join(" · ")}</div>`
+      : "";
+  const rowsHtml = (bc.checks || [])
+    .map((c) => {
+      const st = String(c.status || "not_checked").toLowerCase();
+      const pillCls =
+        st === "pass" ? "check-PASS" : st === "warn" ? "check-WARN" : st === "fail" ? "check-FAIL" : "";
+      const stLabel = st === "not_checked" ? "not checked" : st;
+      const ptsTxt =
+        c.points !== null && c.points !== undefined ? `${c.points}/${c.weight}` : `—/${c.weight}`;
+      return `
+        <div class="bill-check-row" style="display:flex;justify-content:space-between;gap:8px;align-items:flex-start;padding:4px 0;border-top:1px solid rgba(128,128,128,0.16);font-size:12px">
+          <div style="min-width:0">
+            <strong>${escapeHtml(c.label || c.id || "Check")}</strong>
+            <span class="check-pill ${pillCls}" style="margin-left:6px">${escapeHtml(stLabel)}</span>
+            <div class="cell-sub" style="margin-top:2px">${escapeHtml(c.reason || "")}</div>
+          </div>
+          <code style="white-space:nowrap">${escapeHtml(ptsTxt)}</code>
+        </div>`;
+    })
+    .join("");
+  const metaNotes =
+    bc.meta && Array.isArray(bc.meta.notes) && bc.meta.notes.length
+      ? `<div class="cell-sub" style="margin-top:4px">${bc.meta.notes.map((n) => escapeHtml(n)).join(" · ")}</div>`
+      : "";
+  const ptsLine = `${bc.earned_points ?? 0} / ${bc.checkable_points ?? 0} pts checkable · No AI`;
+  return `
+    <div class="bill-check-panel" style="margin-top:8px;padding:10px;border-radius:8px;border:1px solid rgba(128,128,128,0.25);background:rgba(128,128,128,0.04)">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+        <div>
+          <strong style="font-size:14px">${escapeHtml(scoreTxt)}</strong>
+          <span class="check-pill ${opCls}" style="margin-left:6px">${escapeHtml(op)}</span>
+        </div>
+        <span class="cell-sub">${escapeHtml(ptsLine)}</span>
+      </div>
+      <div class="cell-sub" style="margin-top:4px;font-style:italic">${escapeHtml(disclaimer)}</div>
+      ${capHtml}
+      <div style="margin-top:6px">${rowsHtml}</div>
+      ${metaNotes}
+    </div>`;
+}
+
 async function decideSubmittedBill(validationId, decision, remark, btnEl) {
   if (!validationId) return;
   if (btnEl) btnEl.disabled = true;
@@ -3839,6 +3928,7 @@ function renderEmployeeBillSpaces() {
 
               ${noteHtml}
               ${decidedMeta}
+              ${renderBillCheckPanel(b.bill_check)}
 
               <div class="bill-decision-box">
                 <input
@@ -3850,6 +3940,7 @@ function renderEmployeeBillSpaces() {
                   aria-label="HR remark for ${escapeHtml(b.validation_id || "bill")}"
                 />
                 <div class="bill-decision-actions">
+                  ${fileUrl ? `<button type="button" class="btn-ghost btn-bill-check" data-vid="${escapeHtml(b.validation_id || "")}">${b.bill_check ? "Re-check bill" : "Check bill"}</button>` : ""}
                   <button type="button" class="btn-bill-approve" data-vid="${escapeHtml(b.validation_id || "")}" ${st === "APPROVED" ? "aria-pressed=\"true\"" : ""}>${st === "APPROVED" ? "Approved" : "Approve"}</button>
                   <button type="button" class="btn-bill-reject" data-vid="${escapeHtml(b.validation_id || "")}" ${st === "REJECTED" ? "aria-pressed=\"true\"" : ""}>${st === "REJECTED" ? "Rejected" : "Reject"}</button>
                 </div>
@@ -3887,6 +3978,12 @@ function renderEmployeeBillSpaces() {
     btn.addEventListener("click", () => {
       const item = billLookup.get(btn.dataset.bkey);
       if (item) openBillFullPreview(item);
+    });
+  });
+
+  wrap.querySelectorAll(".btn-bill-check").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      checkSubmittedBill(btn.dataset.vid, btn);
     });
   });
 

@@ -9,3 +9,11 @@ httpx>=0.28.0
 python-multipart>=0.0.20
 pypdf>=5.0.0
 psycopg[binary]>=3.2.0
+# Zero-AI deterministic HR bill check (local OCR + QR + PDF rendering)
+# Headless OpenCV only; opencv-python is excluded in pyproject.toml ([tool.uv] exclude-dependencies)
+rapidocr-onnxruntime>=1.4.0
+opencv-python-headless>=4.10.0
+zxing-cpp>=2.2.0
+pypdfium2>=4.30.0
+pillow>=10.4.0
+numpy>=1.26.0

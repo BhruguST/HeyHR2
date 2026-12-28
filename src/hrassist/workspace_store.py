@@ -66,6 +66,24 @@ PG_WORKSPACE_DDL = (
     )
     """,
     """
+    CREATE TABLE IF NOT EXISTS heyhr_bill_checks (
+        validation_id TEXT PRIMARY KEY,
+        score INTEGER,
+        opinion TEXT NOT NULL,
+        earned_points DOUBLE PRECISION NOT NULL DEFAULT 0,
+        checkable_points DOUBLE PRECISION NOT NULL DEFAULT 0,
+        cap_applied INTEGER,
+        file_sha256 TEXT,
+        image_dhash TEXT,
+        vendor_gstin TEXT,
+        vendor_name TEXT,
+        invoice_number TEXT,
+        result_json TEXT NOT NULL,
+        checked_by TEXT DEFAULT '',
+        checked_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+    """,
+    """
     CREATE TABLE IF NOT EXISTS heyhr_leave_ledger (
         leave_id TEXT PRIMARY KEY,
         user_id TEXT NOT NULL,
@@ -140,6 +158,22 @@ CREATE TABLE IF NOT EXISTS heyhr_seen_bills (
     filename TEXT NOT NULL,
     user_id TEXT,
     ts TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS heyhr_bill_checks (
+    validation_id TEXT PRIMARY KEY,
+    score INTEGER,
+    opinion TEXT NOT NULL,
+    earned_points REAL NOT NULL DEFAULT 0,
+    checkable_points REAL NOT NULL DEFAULT 0,
+    cap_applied INTEGER,
+    file_sha256 TEXT,
+    image_dhash TEXT,
+    vendor_gstin TEXT,
+    vendor_name TEXT,
+    invoice_number TEXT,
+    result_json TEXT NOT NULL,
+    checked_by TEXT DEFAULT '',
+    checked_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS heyhr_leave_ledger (
     leave_id TEXT PRIMARY KEY,
@@ -523,17 +557,170 @@ class WorkspaceStore:
         if self._dsn:
             with self._connect_pg(self._dsn) as con:
                 cnt = con.execute("SELECT COUNT(*) AS c FROM heyhr_claims").fetchone()["c"]
+                con.execute("DELETE FROM heyhr_bill_checks")
                 con.execute("DELETE FROM heyhr_claim_files")
                 con.execute("DELETE FROM heyhr_claims")
                 con.execute("DELETE FROM heyhr_seen_bills")
                 return int(cnt)
         with self._connect_sqlite() as con:
             cnt = con.execute("SELECT COUNT(*) AS c FROM heyhr_claims").fetchone()["c"]
+            con.execute("DELETE FROM heyhr_bill_checks")
             con.execute("DELETE FROM heyhr_claim_files")
             con.execute("DELETE FROM heyhr_claims")
             con.execute("DELETE FROM heyhr_seen_bills")
             con.commit()
             return int(cnt)
+
+    # -------------------- ADMIN-ONLY BILL CHECK RESULTS (SEPARATE TABLE) --------------------
+    def save_bill_check(self, validation_id: str, result: dict[str, Any], *, checked_by: str = "") -> dict[str, Any]:
+        """Store deterministic bill check result strictly in `heyhr_bill_checks` (never in claim payload)."""
+        self._ensure_ready()
+        fp = result.get("fingerprints") or {}
+        now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        stored = dict(result)
+        stored["checked_by"] = (checked_by or "").strip()[:120]
+        stored.setdefault("checked_at", now_iso)
+        result_json = json.dumps(stored, default=str)
+        vals = (
+            validation_id,
+            stored.get("score"),
+            str(stored.get("opinion") or "Cannot judge"),
+            float(stored.get("earned_points") or 0.0),
+            float(stored.get("checkable_points") or 0.0),
+            stored.get("cap_applied"),
+            fp.get("file_sha256"),
+            fp.get("image_dhash"),
+            fp.get("vendor_gstin"),
+            fp.get("vendor_name"),
+            fp.get("invoice_number"),
+            result_json,
+            stored["checked_by"],
+        )
+        if self._dsn:
+            with self._connect_pg(self._dsn) as con:
+                con.execute(
+                    """
+                    INSERT INTO heyhr_bill_checks (
+                        validation_id, score, opinion, earned_points, checkable_points, cap_applied,
+                        file_sha256, image_dhash, vendor_gstin, vendor_name, invoice_number,
+                        result_json, checked_by
+                    ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                    ON CONFLICT (validation_id) DO UPDATE SET
+                        score=EXCLUDED.score, opinion=EXCLUDED.opinion,
+                        earned_points=EXCLUDED.earned_points, checkable_points=EXCLUDED.checkable_points,
+                        cap_applied=EXCLUDED.cap_applied, file_sha256=EXCLUDED.file_sha256,
+                        image_dhash=EXCLUDED.image_dhash, vendor_gstin=EXCLUDED.vendor_gstin,
+                        vendor_name=EXCLUDED.vendor_name, invoice_number=EXCLUDED.invoice_number,
+                        result_json=EXCLUDED.result_json, checked_by=EXCLUDED.checked_by, checked_at=NOW()
+                    """,
+                    vals,
+                )
+        else:
+            with self._connect_sqlite() as con:
+                con.execute(
+                    """
+                    INSERT INTO heyhr_bill_checks (
+                        validation_id, score, opinion, earned_points, checkable_points, cap_applied,
+                        file_sha256, image_dhash, vendor_gstin, vendor_name, invoice_number,
+                        result_json, checked_by, checked_at
+                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    ON CONFLICT (validation_id) DO UPDATE SET
+                        score=excluded.score, opinion=excluded.opinion,
+                        earned_points=excluded.earned_points, checkable_points=excluded.checkable_points,
+                        cap_applied=excluded.cap_applied, file_sha256=excluded.file_sha256,
+                        image_dhash=excluded.image_dhash, vendor_gstin=excluded.vendor_gstin,
+                        vendor_name=excluded.vendor_name, invoice_number=excluded.invoice_number,
+                        result_json=excluded.result_json, checked_by=excluded.checked_by, checked_at=excluded.checked_at
+                    """,
+                    (*vals, now_iso),
+                )
+                con.commit()
+        return stored
+
+    def get_bill_check(self, validation_id: str) -> dict[str, Any] | None:
+        self._ensure_ready()
+        if self._dsn:
+            with self._connect_pg(self._dsn) as con:
+                row = con.execute(
+                    "SELECT result_json FROM heyhr_bill_checks WHERE validation_id=%s",
+                    (validation_id,),
+                ).fetchone()
+        else:
+            with self._connect_sqlite() as con:
+                row = con.execute(
+                    "SELECT result_json FROM heyhr_bill_checks WHERE validation_id=?",
+                    (validation_id,),
+                ).fetchone()
+        if not row:
+            return None
+        try:
+            return json.loads(row["result_json"])
+        except Exception:
+            return None
+
+    def list_bill_checks(self) -> dict[str, dict[str, Any]]:
+        self._ensure_ready()
+        if self._dsn:
+            with self._connect_pg(self._dsn) as con:
+                rows = con.execute("SELECT validation_id, result_json FROM heyhr_bill_checks").fetchall()
+        else:
+            with self._connect_sqlite() as con:
+                rows = con.execute("SELECT validation_id, result_json FROM heyhr_bill_checks").fetchall()
+        out: dict[str, dict[str, Any]] = {}
+        for r in rows:
+            try:
+                out[str(r["validation_id"])] = json.loads(r["result_json"])
+            except Exception:
+                pass
+        return out
+
+    def list_other_claim_fingerprints(self, exclude_validation_id: str) -> list[dict[str, Any]]:
+        """Collect duplicate fingerprints for all other stored claims (excluding `exclude_validation_id`)."""
+        import hashlib
+        self._ensure_ready()
+        ph = "%s" if self._dsn else "?"
+        sql_claims = f"""
+            SELECT c.validation_id, c.verdict, c.vendor_name, c.invoice_number, c.gstin, c.payload_json,
+                   b.file_sha256, b.image_dhash, b.vendor_gstin AS b_gstin, b.vendor_name AS b_vendor, b.invoice_number AS b_inv
+            FROM heyhr_claims c
+            LEFT JOIN heyhr_bill_checks b ON b.validation_id = c.validation_id
+            WHERE c.validation_id != {ph}
+        """
+        if self._dsn:
+            with self._connect_pg(self._dsn) as con:
+                rows = con.execute(sql_claims, (exclude_validation_id,)).fetchall()
+        else:
+            with self._connect_sqlite() as con:
+                rows = con.execute(sql_claims, (exclude_validation_id,)).fetchall()
+
+        missing_sha_ids = [str(r["validation_id"]) for r in rows if not r["file_sha256"]]
+        computed_sha: dict[str, str] = {}
+        if missing_sha_ids:
+            # Compute SHA-256 directly from stored original file bytes for unchecked claims
+            for mid in missing_sha_ids[:200]:
+                frec = self.get_claim_file(mid)
+                if frec and frec.get("file_bytes"):
+                    computed_sha[mid] = hashlib.sha256(frec["file_bytes"]).hexdigest()
+
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            vid = str(r["validation_id"])
+            status = str(r["verdict"] or "PENDING").upper()
+            try:
+                p = json.loads(r["payload_json"])
+                status = normalize_bill_status(p)
+            except Exception:
+                pass
+            out.append({
+                "validation_id": vid,
+                "status": status,
+                "file_sha256": r["file_sha256"] or computed_sha.get(vid),
+                "image_dhash": r["image_dhash"],
+                "vendor_gstin": r["b_gstin"] or r["gstin"],
+                "vendor_name": r["b_vendor"] or r["vendor_name"],
+                "invoice_number": r["b_inv"] or r["invoice_number"],
+            })
+        return out
 
     # -------------------- LEAVE WALLET & APPLICATIONS --------------------
     def get_leave_wallet(self, user_id: str, leave_rules: LeaveRuleSet | None) -> dict[str, Any]:
