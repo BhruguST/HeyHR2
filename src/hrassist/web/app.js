@@ -2564,6 +2564,7 @@ async function loadN8nStatus() {
       { name: "Approval Routing", role: "Routes employee exception requests to managers & syncs approve/reject status back to Chat", status: "Active" },
       { name: "Policy Update Alerts", role: "Logs & broadcasts policy edits and newly uploaded HR handbooks", status: "Active" },
       { name: "HR Escalations & Safety", role: "Captures unanswered HR questions for 1-click publishing & flags blocked security attempts", status: "Active" },
+      { name: "Wellbeing & Crisis HR Alerts", role: "Sends confidential, redacted urgent alerts (15-min SLA) to HR Wellbeing & EAP when distress/self-harm support triggers", status: "Active" },
     ];
     const wfHtml = clientWorkflows
       .map((w) => `<tr><td style="font-family:var(--font)"><strong>${escapeHtml(w.name)}</strong></td><td style="font-family:var(--font)">${escapeHtml(w.role)}</td><td><span class="pass-tag">${escapeHtml(w.status)}</span></td></tr>`)
