@@ -61,6 +61,14 @@ class DemoLoginIn(BaseModel):
     role: str = "employee"
 
 
+class GoogleStartIn(BaseModel):
+    role: str = "employee"
+    mode: str = "login"
+    admin_code: str = ""
+    employee_grade: str | None = None
+    department: str = ""
+
+
 class UpdateUserGradeIn(BaseModel):
     employee_grade: str
 
@@ -497,6 +505,10 @@ class AuthStore:
             "demo_employee_enabled": bool(emp_demo),
             "demo_admin_enabled": bool(adm_demo),
             "google_oauth_enabled": _google_oauth_config() is not None,
+            "google_admin_signup_enabled": bool(
+                _google_oauth_config() is not None and (_active_admin_signup_code() or _google_admin_allowlist())
+            ),
+            "google_admin_allowlist_configured": bool(_google_admin_allowlist()),
             "backend_label": label_map.get(self._backend, self._backend),
             "neon_connected": self._backend == "neon_postgres",
             "admin_code_required": True,
@@ -735,8 +747,11 @@ class AuthStore:
         full_name: str,
         expected_role: str = "employee",
         ip_addr: str = "",
+        admin_code_verified: bool = False,
+        employee_grade: str | None = None,
+        department: str = "",
     ) -> dict[str, Any]:
-        """Sign in or provision an employee via verified Google OIDC identity (strict RBAC preserved)."""
+        """Sign in or provision an employee/admin via verified Google OIDC identity (strict RBAC preserved)."""
         self._ensure_ready()
         em = (email or "").strip().lower()
         role_req = (expected_role or "employee").strip().lower()
@@ -765,24 +780,33 @@ class AuthStore:
             self.record_audit(user_id=user["id"], email=em, role=user["role"], event_type="google_login_success", ip_addr=ip_addr)
             return self._public_user(user)
 
-        # Auto-provisioning policy: employees auto-provision; admins fail-closed unless explicitly allowlisted
-        if role_req == "admin" and em not in _google_admin_allowlist():
+        # Auto-provisioning policy: employees auto-provision; admins require verified Admin Access Code OR allowlist
+        if role_req == "admin" and not (admin_code_verified or em in _google_admin_allowlist()):
             self.record_audit(user_id=None, email=em, role="admin", event_type="google_admin_denied", ip_addr=ip_addr)
             raise PermissionError(
-                "No administrator account exists for this Google email. Sign up with your Admin Access Code or sign in on the Employee Portal."
+                "No administrator account exists for this Google email. Switch to Admin Sign Up with your Admin Access Code, or sign in on the Employee Portal."
             )
 
         clean_name = (full_name or em.split("@")[0]).strip()[:80]
         if len(clean_name) < 2:
             clean_name = "HeyHR User"
+        if role_req == "admin":
+            grade = DEFAULT_ADMIN_GRADE
+            dept = "HR Operations"
+            audit_evt = "google_admin_signup"
+        else:
+            cand_g = (employee_grade or "").strip().upper()
+            grade = cand_g if cand_g in VALID_GRADES else DEFAULT_EMPLOYEE_GRADE
+            dept = (department or "").strip()[:60] or "General"
+            audit_evt = "google_signup"
         uid = f"usr-{uuid.uuid4().hex[:10]}"
         self._insert_user(
             uid=uid,
             email=em,
             full_name=clean_name,
             role=role_req,
-            grade=DEFAULT_ADMIN_GRADE if role_req == "admin" else DEFAULT_EMPLOYEE_GRADE,
-            department="HR Operations" if role_req == "admin" else "General",
+            grade=grade,
+            department=dept,
             pw_hash=hash_password(secrets.token_urlsafe(32)),
         )
         if self._dsn:
@@ -792,7 +816,7 @@ class AuthStore:
             with self._connect_sqlite() as con:
                 con.execute("UPDATE heyhr_users SET last_login_at=? WHERE id=?", (now_iso, uid))
                 con.commit()
-        self.record_audit(user_id=uid, email=em, role=role_req, event_type="google_signup", ip_addr=ip_addr)
+        self.record_audit(user_id=uid, email=em, role=role_req, event_type=audit_evt, ip_addr=ip_addr)
         created = self.get_user_by_email(em)
         assert created is not None
         return self._public_user(created)
@@ -1092,18 +1116,21 @@ def register_auth_middleware_and_routes(app, *, get_active_policies_fn):
         clear_session_cookie(response, request)
         return {"authenticated": False, "logged_out": True}
 
-    def _oauth_error_redirect(msg: str, role: str = "employee") -> RedirectResponse:
-        qs = urllib.parse.urlencode({"auth_error": msg, "auth_role": role})
+    def _oauth_error_redirect(msg: str, role: str = "employee", mode: str = "login") -> RedirectResponse:
+        qs = urllib.parse.urlencode({"auth_error": msg, "auth_role": role, "auth_mode": mode})
         return RedirectResponse(url=f"/?{qs}", status_code=302)
 
-    @app.get("/auth/google/start")
-    def auth_google_start(request: Request, role: str = "employee"):
-        target_role = "admin" if (role or "").strip().lower() == "admin" else "employee"
-        if not auth_secret_configured():
-            return _oauth_error_redirect("Authentication is not configured on this server (AUTH_SECRET missing).", target_role)
+    def _build_google_oauth_flow(
+        request: Request,
+        *,
+        target_role: str,
+        target_mode: str,
+        admin_code_verified: bool = False,
+        employee_grade: str | None = None,
+        department: str = "",
+    ) -> tuple[str, str]:
         cfg = _google_oauth_config()
-        if not cfg:
-            return _oauth_error_redirect("Google sign-in is not configured on this server.", target_role)
+        assert cfg is not None
         client_id, _ = cfg
         state_nonce = secrets.token_urlsafe(24)
         verifier = secrets.token_urlsafe(48)
@@ -1118,14 +1145,35 @@ def register_auth_middleware_and_routes(app, *, get_active_policies_fn):
             "code_challenge_method": "S256",
             "prompt": "select_account",
         })
-        resp = RedirectResponse(url=f"{GOOGLE_AUTH_URL}?{params}", status_code=302)
+        authorize_url = f"{GOOGLE_AUTH_URL}?{params}"
         signed = _sign_oauth_state({
             "state": state_nonce,
             "verifier": verifier,
             "role": target_role,
+            "mode": target_mode,
+            "admin_code_verified": bool(admin_code_verified),
+            "employee_grade": employee_grade,
+            "department": (department or "").strip()[:60],
             "redirect_uri": redirect_uri,
             "exp": int(time.time()) + OAUTH_STATE_TTL_SECONDS,
         })
+        return authorize_url, signed
+
+    @app.get("/auth/google/start")
+    def auth_google_start(request: Request, role: str = "employee", mode: str = "login"):
+        target_role = "admin" if (role or "").strip().lower() == "admin" else "employee"
+        target_mode = "signup" if (mode or "").strip().lower() == "signup" else "login"
+        if not auth_secret_configured():
+            return _oauth_error_redirect("Authentication is not configured on this server (AUTH_SECRET missing).", target_role, target_mode)
+        if not _google_oauth_config():
+            return _oauth_error_redirect("Google sign-in is not configured on this server.", target_role, target_mode)
+        authorize_url, signed = _build_google_oauth_flow(
+            request,
+            target_role=target_role,
+            target_mode=target_mode,
+            admin_code_verified=False,
+        )
+        resp = RedirectResponse(url=authorize_url, status_code=302)
         resp.set_cookie(
             key=OAUTH_STATE_COOKIE,
             value=signed,
@@ -1137,6 +1185,82 @@ def register_auth_middleware_and_routes(app, *, get_active_policies_fn):
         )
         return resp
 
+    @app.post("/auth/google/start")
+    def auth_google_start_post(body: GoogleStartIn, request: Request, response: Response):
+        """Start Google OAuth 2.0 (PKCE S256) for Employee or Admin Sign In & Sign Up.
+
+        For Admin Sign Up, verifies ADMIN_SIGNUP_CODE server-side in the POST body (never in URLs)
+        and seals `admin_code_verified=True` inside the HMAC-signed HttpOnly OAuth state cookie.
+        """
+        target_role = "admin" if (body.role or "").strip().lower() == "admin" else "employee"
+        target_mode = "signup" if (body.mode or "").strip().lower() == "signup" else "login"
+        if not auth_secret_configured():
+            raise HTTPException(status_code=503, detail="Authentication is not configured on this server (AUTH_SECRET missing).")
+        if not _google_oauth_config():
+            raise HTTPException(status_code=503, detail="Google sign-in is not configured on this server.")
+
+        ip = request.client.host if request.client else ""
+        _check_auth_rate_limit(f"google_start:{ip}:{target_role}")
+
+        admin_code_verified = False
+        if target_role == "admin" and target_mode == "signup":
+            active_code = _active_admin_signup_code()
+            has_allowlist = bool(_google_admin_allowlist())
+            provided_code = (body.admin_code or "").strip()
+            if provided_code:
+                if not active_code:
+                    raise HTTPException(
+                        status_code=403,
+                        detail="Admin signup is disabled on this server (ADMIN_SIGNUP_CODE not configured).",
+                    )
+                if not hmac.compare_digest(provided_code, active_code):
+                    get_auth_store().record_audit(
+                        user_id=None,
+                        email="google_admin_signup",
+                        role="admin",
+                        event_type="google_admin_code_invalid",
+                        ip_addr=ip,
+                    )
+                    raise HTTPException(status_code=403, detail="Invalid Administrator Access Code.")
+                admin_code_verified = True
+            else:
+                if active_code and not has_allowlist:
+                    raise HTTPException(
+                        status_code=403,
+                        detail="Enter your Administrator Access Code above to sign up as an Admin with Google.",
+                    )
+                if not active_code and not has_allowlist:
+                    raise HTTPException(
+                        status_code=403,
+                        detail="Admin signup with Google is disabled on this server (configure ADMIN_SIGNUP_CODE or GOOGLE_ADMIN_EMAILS).",
+                    )
+
+        chosen_grade: str | None = None
+        if target_role == "employee" and target_mode == "signup" and body.employee_grade is not None:
+            g_cand = str(body.employee_grade).strip().upper()
+            if g_cand not in VALID_GRADES:
+                raise HTTPException(status_code=400, detail=f"Invalid employee grade '{body.employee_grade}'.")
+            chosen_grade = g_cand
+
+        authorize_url, signed = _build_google_oauth_flow(
+            request,
+            target_role=target_role,
+            target_mode=target_mode,
+            admin_code_verified=admin_code_verified,
+            employee_grade=chosen_grade,
+            department=body.department if (target_role == "employee" and target_mode == "signup") else "",
+        )
+        response.set_cookie(
+            key=OAUTH_STATE_COOKIE,
+            value=signed,
+            max_age=OAUTH_STATE_TTL_SECONDS,
+            httponly=True,
+            samesite="lax",
+            secure=_is_https_request(request),
+            path="/",
+        )
+        return {"authorize_url": authorize_url}
+
     @app.get("/auth/google/callback")
     def auth_google_callback(
         request: Request,
@@ -1147,9 +1271,10 @@ def register_auth_middleware_and_routes(app, *, get_active_policies_fn):
         cookie_raw = request.cookies.get(OAUTH_STATE_COOKIE)
         st = _verify_oauth_state(cookie_raw)
         target_role = (st or {}).get("role") or "employee"
+        target_mode = (st or {}).get("mode") or "login"
 
         def _fail(msg: str) -> RedirectResponse:
-            r = _oauth_error_redirect(msg, target_role)
+            r = _oauth_error_redirect(msg, target_role, target_mode)
             r.delete_cookie(OAUTH_STATE_COOKIE, path="/")
             return r
 
@@ -1202,6 +1327,9 @@ def register_auth_middleware_and_routes(app, *, get_active_policies_fn):
                 full_name=str(profile.get("name") or ""),
                 expected_role=target_role,
                 ip_addr=ip,
+                admin_code_verified=bool(st.get("admin_code_verified")),
+                employee_grade=st.get("employee_grade"),
+                department=str(st.get("department") or ""),
             )
         except (PermissionError, ValueError) as exc:
             return _fail(str(exc))

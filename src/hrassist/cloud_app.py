@@ -3411,7 +3411,7 @@ def _merge_claims_for_admin(limit: int = 100) -> list[dict[str, Any]]:
 
 
 def _build_employee_bill_spaces(validations: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Group uploaded bills under each employee's dedicated HR Admin space."""
+    """Group submitted bills under each employee's dedicated HR Admin space."""
     user_by_id: dict[str, dict[str, Any]] = {}
     user_by_email: dict[str, dict[str, Any]] = {}
     try:
@@ -3443,27 +3443,32 @@ def _build_employee_bill_spaces(validations: list[dict[str, Any]]) -> list[dict[
                 "employee_grade": emp_grade,
                 "department": emp_dept,
                 "bill_count": 0,
-                "total_claimed_inr": 0.0,
-                "total_reimbursable_inr": 0.0,
-                "flagged_count": 0,
+                "pending_count": 0,
+                "approved_count": 0,
+                "rejected_count": 0,
                 "latest_ts": str(b.get("ts") or ""),
                 "bills": [],
             }
         sp = spaces[key]
-        calc = b.get("calculation") or {}
+        st = workspace_store.normalize_bill_status(b)
         sp["bill_count"] += 1
-        sp["total_claimed_inr"] = round(sp["total_claimed_inr"] + float(calc.get("claimed_total_inr") or 0.0), 2)
-        sp["total_reimbursable_inr"] = round(sp["total_reimbursable_inr"] + float(calc.get("reimbursable_amount_inr") or 0.0), 2)
-        verdict_low = str(b.get("verdict") or "").lower()
-        if "ingenuine" in verdict_low or "flagged" in verdict_low:
-            sp["flagged_count"] += 1
+        if st == "APPROVED":
+            sp["approved_count"] += 1
+        elif st == "REJECTED":
+            sp["rejected_count"] += 1
+        else:
+            sp["pending_count"] += 1
         ts_val = str(b.get("ts") or "")
         if ts_val > sp["latest_ts"]:
             sp["latest_ts"] = ts_val
         enriched_bill = dict(b)
+        enriched_bill["status"] = st
+        enriched_bill["review_status"] = st
         enriched_bill.setdefault("user_id", key)
         enriched_bill.setdefault("user_name", emp_name)
         enriched_bill.setdefault("user_email", emp_email)
+        if enriched_bill.get("has_file") and enriched_bill.get("validation_id"):
+            enriched_bill.setdefault("file_url", f"/admin/reimbursements/validations/{enriched_bill['validation_id']}/file")
         sp["bills"].append(enriched_bill)
 
     out = list(spaces.values())
@@ -4550,6 +4555,11 @@ def list_sample_bills():
     }
 
 
+class BillDecisionIn(BaseModel):
+    decision: str
+    reviewer_remark: str = ""
+
+
 @app.post("/reimbursements/validate")
 async def validate_bill_upload(
     request: Request,
@@ -4562,6 +4572,7 @@ async def validate_bill_upload(
     nights: int | None = Form(None),
     days_since_trip: int | None = Form(None),
     trip_id: str | None = Form(None),
+    note: str = Form(""),
 ):
     if grade is not None or employee_grade is not None:
         raise HTTPException(
@@ -4588,7 +4599,6 @@ async def validate_bill_upload(
             "grade": effective_grade,
             "role": target.get("role") or "employee",
         }
-    rr = rt.reimb_rules.rules if (rt.reimb_rules and rt.reimb_rules.rules) else None
     ws = workspace_store.get_workspace_store()
     clean_trip_id = (trip_id or "").strip() or None
     if clean_trip_id:
@@ -4597,30 +4607,30 @@ async def validate_bill_upload(
             raise HTTPException(status_code=403, detail="Trip bundle not found or does not belong to your account.")
         if str(trip.get("status") or "").upper() != "DRAFT":
             raise HTTPException(status_code=400, detail="Bills can only be attached to an open DRAFT trip bundle.")
+    clean_note = neon_persistence.redact_sensitive_for_storage((note or "").strip()) if (note or "").strip() else ""
     try:
-        res = bill_validator.validate_reimbursement_bill(
-            filename=file.filename or "bill.pdf",
+        rec, content_type = workspace_store.build_submitted_bill_record(
+            filename=file.filename or "bill.png",
             raw_bytes=raw,
-            reimb_rules=rr,
             grade=effective_grade,
             city=city,
-            category_override=category,
-            nights_override=nights,
+            category=category,
+            nights=nights,
             days_since_trip=days_since_trip,
-            broadband_cap_inr=_active_wfh_broadband_cap(),
-            duplicate_checker=lambda bh, ik, fn: ws.is_duplicate_bill(bh, ik),
-            duplicate_recorder=lambda bh, ik, fn: ws.record_bill_fingerprint(bh, ik, fn, user_id=claim_owner.get("uid") or ""),
+            note=clean_note,
         )
-    except bill_validator.NonBillDocumentError as exc:
+    except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
-    try:
-        res = ws.save_claim(claim_owner, res, trip_id=clean_trip_id)
-    except Exception:
-        pass
-    res["bill_uploaded"] = True
-    res["is_bill_or_receipt"] = True
-    res["employee_message"] = "Bill uploaded."
-    return res
+    saved = ws.save_claim(
+        claim_owner,
+        rec,
+        trip_id=clean_trip_id,
+        file_bytes=raw,
+        content_type=content_type,
+    )
+    if user.get("role") != "admin":
+        return workspace_store.employee_bill_acknowledgement(saved)
+    return saved
 
 
 @app.post("/reimbursements/validate-sample")
@@ -4630,39 +4640,76 @@ def validate_sample_bill(body: SampleBillIn, request: Request):
             status_code=403,
             detail="Users cannot submit or override a grade; sample previews use the account's admin-assigned grade.",
         )
-    s = bill_validator.SAMPLE_BILLS.get(body.sample_id)
-    if not s:
-        raise HTTPException(status_code=404, detail=f"Unknown sample bill: {body.sample_id}")
-    user = auth.require_authenticated(request)
-    effective_grade = s["grade"] if user.get("role") == "admin" else (user.get("grade") or auth.DEFAULT_EMPLOYEE_GRADE)
-    rr = rt.reimb_rules.rules if (rt.reimb_rules and rt.reimb_rules.rules) else None
-    # Sample bills are preview-only: NEVER recorded in _VALIDATED_BILLS, _SEEN_BILLS, or real claims ledger!
-    res = bill_validator.validate_reimbursement_bill(
-        filename=s["filename"],
-        raw_bytes=s["content"].encode("utf-8"),
-        reimb_rules=rr,
-        grade=effective_grade,
-        city=body.city or s["city"],
-        category_override=s["category"],
-        nights_override=body.nights or s["nights"],
-        days_since_trip=body.days_since_trip if body.days_since_trip is not None else s["days_since_trip"],
-        simulated_producer=s.get("simulated_producer"),
-        check_duplicates=False,
-        record_bill=False,
-        broadband_cap_inr=_active_wfh_broadband_cap(),
+    auth.require_authenticated(request)
+    raise HTTPException(
+        status_code=410,
+        detail="Automated bill validator is disabled. Uploaded bills are reviewed and approved/rejected manually by HR Admin.",
     )
-    res["is_sample"] = True
-    res["saved_as_claim"] = False
-    return res
 
 
 @app.get("/admin/reimbursements/validations")
-def admin_list_bill_validations():
-    vals = _merge_claims_for_admin(100)
+def admin_list_bill_validations(status: str | None = None):
+    all_vals = _merge_claims_for_admin(100)
+    counts = {"total": len(all_vals), "pending": 0, "approved": 0, "rejected": 0}
+    normalized: list[dict[str, Any]] = []
+    for v in all_vals:
+        st = workspace_store.normalize_bill_status(v)
+        if st == "APPROVED":
+            counts["approved"] += 1
+        elif st == "REJECTED":
+            counts["rejected"] += 1
+        else:
+            counts["pending"] += 1
+        item = dict(v)
+        item["status"] = st
+        item["review_status"] = st
+        if item.get("has_file") and item.get("validation_id"):
+            item.setdefault("file_url", f"/admin/reimbursements/validations/{item['validation_id']}/file")
+        normalized.append(item)
+    st_filter = (status or "").strip().upper()
+    filtered = [x for x in normalized if x["status"] == st_filter] if st_filter in ("PENDING", "APPROVED", "REJECTED") else normalized
     return {
-        "validations": vals,
-        "employee_spaces": _build_employee_bill_spaces(vals),
+        "validator_disabled": True,
+        "counts": counts,
+        "validations": filtered,
+        "employee_spaces": _build_employee_bill_spaces(filtered),
     }
+
+
+@app.get("/admin/reimbursements/validations/{validation_id}/file")
+def admin_get_bill_file(validation_id: str):
+    ws = workspace_store.get_workspace_store()
+    frec = ws.get_claim_file(validation_id)
+    if not frec:
+        raise HTTPException(status_code=404, detail="Uploaded bill file not found.")
+    safe_fn = re.sub(r'["\\\r\n;]+', "_", str(frec.get("filename") or "bill"))
+    return Response(
+        content=frec["file_bytes"],
+        media_type=frec.get("content_type") or "application/octet-stream",
+        headers={
+            "Content-Disposition": f'inline; filename="{safe_fn}"',
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "no-store, private",
+        },
+    )
+
+
+@app.post("/admin/reimbursements/validations/{validation_id}/decision")
+def admin_decide_bill(validation_id: str, body: BillDecisionIn, request: Request):
+    admin_user = auth.require_admin(request)
+    ws = workspace_store.get_workspace_store()
+    try:
+        updated = ws.decide_claim(
+            validation_id,
+            body.decision,
+            reviewer_remark=body.reviewer_remark,
+            decided_by=admin_user.get("name") or admin_user.get("email") or "HR Admin",
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Submitted bill not found.")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"updated": True, "bill": updated}
 
 
 @app.delete("/admin/reimbursements/validations")
@@ -4721,7 +4768,7 @@ def me_workspace(request: Request):
         "user": user,
         "storage_backend": ws.backend,
         "leave_wallet": ws.get_leave_wallet(user["uid"], lr),
-        "claims": ws.list_claims(user_id=user["uid"], limit=30),
+        "claims": [workspace_store.employee_claim_summary(c) for c in ws.list_claims(user_id=user["uid"], limit=30)],
         "approvals": rt.approval_store.list_approvals(user_id=user["uid"]),
         "trips": ws.list_trips(user_id=user["uid"], limit=20),
         "pending_notices": compliance.get_compliance_store().get_pending_for_user(user["uid"], limit=10),
@@ -4866,28 +4913,29 @@ async def add_bill_to_trip(
         raise HTTPException(status_code=400, detail="Uploaded bill file is empty.")
     if len(raw) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=413, detail="Uploaded bill exceeds 4 MB limit.")
-    rr = rt.reimb_rules.rules if (rt.reimb_rules and rt.reimb_rules.rules) else None
     try:
-        res = bill_validator.validate_reimbursement_bill(
-            filename=file.filename or "trip_bill.pdf",
+        rec, content_type = workspace_store.build_submitted_bill_record(
+            filename=file.filename or "trip_bill.png",
             raw_bytes=raw,
-            reimb_rules=rr,
             grade=user.get("grade") or auth.DEFAULT_EMPLOYEE_GRADE,
             city=city,
-            category_override=category,
-            nights_override=nights,
+            category=category,
+            nights=nights,
             days_since_trip=days_since_trip,
-            broadband_cap_inr=_active_wfh_broadband_cap(),
-            duplicate_checker=lambda bh, ik, fn: ws.is_duplicate_bill(bh, ik),
-            duplicate_recorder=lambda bh, ik, fn: ws.record_bill_fingerprint(bh, ik, fn, user_id=user["uid"]),
         )
-    except bill_validator.NonBillDocumentError as exc:
+    except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
-    saved = ws.save_claim(user, res, trip_id=trip_id)
-    saved["bill_uploaded"] = True
-    saved["is_bill_or_receipt"] = True
-    saved["employee_message"] = "Bill uploaded."
-    return {"bill": saved, "trip": ws.get_trip(trip_id)}
+    saved = ws.save_claim(
+        user,
+        rec,
+        trip_id=trip_id,
+        file_bytes=raw,
+        content_type=content_type,
+    )
+    return {
+        "bill": workspace_store.employee_bill_acknowledgement(saved),
+        "trip": ws.get_trip(trip_id),
+    }
 
 
 @app.post("/trips/{trip_id}/submit")

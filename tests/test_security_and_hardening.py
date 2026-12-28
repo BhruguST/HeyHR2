@@ -373,8 +373,11 @@ def test_item3_users_cannot_choose_or_submit_grade_and_admin_assignment_takes_ef
         files={"file": ("b.txt", bill_bytes, "text/plain")},
         data={"city": "Mumbai", "category": "hotel", "nights": "1", "days_since_trip": "2"},
     ).json()
-    assert val_l4["extracted"]["grade"] == "L4"
-    assert val_l4["calculation"]["reimbursable_amount_inr"] == 6720.0  # within L4 Rs 8,000 cap
+    assert val_l4["bill_uploaded"] is True
+    assert val_l4["employee_message"] == "Submitted bill."
+    # Admin view records Kiran's updated account grade L4 automatically
+    adm_bills = adm.get("/admin/reimbursements/validations").json()["validations"]
+    assert any(b["validation_id"] == val_l4["validation_id"] and b["extracted"]["grade"] == "L4" for b in adm_bills)
 
 
 # =============================================================================
@@ -481,19 +484,11 @@ def test_item6_sample_bills_never_create_claims_and_verdict_is_preliminary():
     emp, _ = _signup_employee("Devika Sen")
     assert adm.patch(f"/admin/users/{emp.get('/auth/me').json()['user']['uid']}/grade", json={"employee_grade": "L3"}).status_code == 200
 
-    # Run ALL 3 sample bills (as both employee and admin)
+    # Sample validator endpoint is disabled (410) and NEVER creates any real claims
     for caller in (emp, adm):
         for sid in ("genuine_hotel", "genuine_meal", "ingenuine_forged"):
             r = caller.post("/reimbursements/validate-sample", json={"sample_id": sid})
-            assert r.status_code == 200, r.text
-            d = r.json()
-            assert d["is_sample"] is True
-            assert d["saved_as_claim"] is False
-            assert d["verdict"] != "GENUINE"
-            if sid != "ingenuine_forged":
-                assert d["verdict"] == "Preliminary, needs finance review"
-            else:
-                assert d["verdict"] == "INGENUINE"
+            assert r.status_code == 410, r.text
 
     # Zero sample bills in ANY real claim store, admin queue, employee ledger, or CSV export!
     assert bill_validator.list_validated_bills() == []
@@ -503,31 +498,23 @@ def test_item6_sample_bills_never_create_claims_and_verdict_is_preliminary():
     csv_lines = [ln for ln in adm.get("/admin/export/claims.csv").text.splitlines() if ln.strip()]
     assert len(csv_lines) == 1  # Header row ONLY
 
-    # Real uploaded bill DOES create a real claim and carries 'Preliminary, needs finance review'
-    valid_gst = "27AAACO1234F1Z" + bill_validator._gstin_checksum_char("27AAACO1234F1Z")
-    real_bill = (
-        "HOTEL ORCHID PUNE\n"
-        f"GSTIN: {valid_gst}\n"
-        "Invoice No: ORC-REAL-77\n"
-        "Invoice Date: 18-12-2026\n"
-        "Standard Room (1 Night) : Rs 3,500.00\n"
-        "GST @ 12%               : Rs 420.00\n"
-        "Grand Total             : Rs 3,920.00\n"
-    ).encode("utf-8")
+    # Real uploaded bill returns only submission acknowledgement to employee and waits PENDING for HR Admin
+    real_bill = b"HOTEL ORCHID PUNE\nStandard Room (1 Night) : Rs 3,500.00\nGrand Total : Rs 3,920.00\n"
     ru = emp.post(
         "/reimbursements/validate",
         files={"file": ("real_orchid.txt", real_bill, "text/plain")},
-        data={"city": "Pune", "category": "hotel", "nights": "1", "days_since_trip": "2"},
+        data={"city": "Pune"},
     )
     assert ru.status_code == 200, ru.text
     du = ru.json()
-    assert du["verdict"] == "Preliminary, needs finance review"
-    assert du["verdict"] != "GENUINE"
-    assert du["is_sample"] is False
+    assert du["bill_uploaded"] is True
+    assert du["status"] == "PENDING"
+    assert du["employee_message"] == "Submitted bill."
+    assert "verdict" not in du
 
     q = adm.get("/admin/reimbursements/validations").json()["validations"]
-    assert len(q) == 1 and q[0]["verdict"] == "Preliminary, needs finance review"
+    assert len(q) == 1 and q[0]["status"] == "PENDING"
     assert len(emp.get("/me/workspace").json()["claims"]) == 1
     csv_text = adm.get("/admin/export/claims.csv").text
-    assert "Preliminary, needs finance review" in csv_text
+    assert "PENDING" in csv_text
     assert "GENUINE" not in csv_text

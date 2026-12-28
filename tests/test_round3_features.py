@@ -117,7 +117,10 @@ def test_web_ui_and_default_unified_boot():
     assert "Approvals" in r.text
     assert "Cost &amp; Analytics" in r.text
     assert "Benchmark Visuals &amp; Cost Savings Curves" in r.text
-    assert "Employee Bill Spaces &amp; Claim Audit" in r.text
+    assert "Employee Bill Spaces — Submitted Bills" in r.text
+    assert 'id="billImageModal"' in r.text
+    assert 'id="billValidateForm"' not in r.text
+    assert 'id="sampleBillsWrap"' not in r.text
     assert "Run Live Check (5 Golden)" not in r.text
     assert "Run 200-Case Eval" not in r.text
     assert "Run 10-Probe Audit" not in r.text
@@ -694,75 +697,42 @@ def test_extended_tier0_rules_for_all_7_handbook_policies():
 
 
 def test_reimbursement_bill_validation_genuine_ingenuine_and_math():
-    """Verify Reimbursement Validation rates preliminary-pass vs. ingenuine bills, keeps sample bills out of real claims, and computes exact payouts."""
-    # 1. Sample Hotel Bill (L3 Mumbai, 2 nights, minibar + over-cap -> capped at Rs 11,000; preview only, NOT saved as claim)
-    r1 = client.post("/reimbursements/validate-sample", json={"sample_id": "genuine_hotel"})
-    assert r1.status_code == 200, r1.text
-    d1 = r1.json()
-    assert d1["verdict"] == bill_validator.VERDICT_PRELIMINARY
-    assert d1["is_sample"] is True
-    assert d1["saved_as_claim"] is False
-    assert d1["reimbursement_verdict"] == "PARTIALLY REIMBURSABLE"
-    assert d1["authenticity_score"] >= 85
-    assert d1["calculation"]["reimbursable_amount_inr"] == 11000.0
-    assert d1["calculation"]["ineligible_deductions_inr"] > 850.0  # minibar + proportional GST
-    assert d1["requires_approval"] is True
-
-    # 2. Sample Meal Bill (Alcohol Rs 650 deducted, Tip Rs 180 capped at 10% = Rs 95)
-    r2 = client.post("/reimbursements/validate-sample", json={"sample_id": "genuine_meal"})
-    assert r2.status_code == 200
-    d2 = r2.json()
-    assert d2["verdict"] == bill_validator.VERDICT_PRELIMINARY
-    assert d2["is_sample"] is True
-    assert d2["calculation"]["reimbursable_amount_inr"] < 1200.0
-    assert any("alcohol" in x["reason"].lower() for x in d2["calculation"]["deductions"])
-    assert any("tip" in x["reason"].lower() for x in d2["calculation"]["deductions"])
-
-    # 3. Sample Ingenuine / Forged Bill (Photoshop metadata + fake GSTIN + future date + math mismatch)
-    r3 = client.post("/reimbursements/validate-sample", json={"sample_id": "ingenuine_forged"})
-    assert r3.status_code == 200
-    d3 = r3.json()
-    assert d3["verdict"] == "INGENUINE"
-    assert d3["reimbursement_verdict"] == "NOT REIMBURSABLE"
-    assert d3["authenticity_score"] < 50
-    assert d3["calculation"]["reimbursable_amount_inr"] == 0.0
-
-    # Sample bills MUST NOT appear in real claims ledger!
+    """Verify automated validator is disabled on HTTP endpoints and submitted bills display in HR Admin for manual approve/reject."""
+    # 1. Automated sample validator endpoint is disabled (410) and leaves zero claims
+    assert client.post("/reimbursements/validate-sample", json={"sample_id": "genuine_hotel"}).status_code == 410
     assert client.get("/admin/reimbursements/validations").json()["validations"] == []
 
-    # 4. Real uploaded receipt (uses admin-assigned account grade L3 automatically) + duplicate submission detection
-    bill_txt = (
-        "HOTEL ORCHID PUNE\n"
-        "GSTIN: 27AAACO1234F1Z5\n"
-        "Invoice No: ORC-99123\n"
-        "Invoice Date: 18-12-2026\n"
-        "Standard Room (1 Night) : Rs 3,500.00\n"
-        "GST @ 12%               : Rs 420.00\n"
-        "Grand Total             : Rs 3,920.00\n"
-    ).encode("utf-8")
+    # 2. Employee submits a bill image -> receives ONLY quiet submission acknowledgement
+    png_bytes = (
+        b"\x89PNG\r\n\x1a\n"
+        b"\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde"
+        b"\x00\x00\x00\x0cIDATx\x9cc`\x00\x00\x00\x02\x00\x01H\xaf\xa4q"
+        b"\x00\x00\x00\x00IEND\xaeB`\x82"
+    )
     up1 = client.post(
         "/reimbursements/validate",
-        files={"file": ("orchid_pune.txt", bill_txt, "text/plain")},
-        data={"city": "Pune", "category": "hotel", "nights": "1", "days_since_trip": "2"},
+        files={"file": ("orchid_pune.png", png_bytes, "image/png")},
+        data={"city": "Pune", "note": "Hotel invoice"},
     )
     assert up1.status_code == 200, up1.text
     u1 = up1.json()
-    assert u1["verdict"] == bill_validator.VERDICT_PRELIMINARY
-    assert u1["reimbursement_verdict"] == "FULLY REIMBURSABLE"
-    assert u1["calculation"]["reimbursable_amount_inr"] == 3920.0  # within L3 Tier-2 Rs 4,000 cap
+    assert u1["bill_uploaded"] is True
+    assert u1["status"] == "PENDING"
+    assert u1["employee_message"] == "Submitted bill."
+    assert "forensic_checks" not in u1
 
-    # Admin submitted bills queue reflects ONLY real uploaded bills (NOT the 3 sample previews)
+    # 3. HR Admin sees the bill + exact image bytes and can Approve/Reject it
     q_list = client.get("/admin/reimbursements/validations").json()["validations"]
     assert len(q_list) == 1
+    vid = q_list[0]["validation_id"]
+    img_res = client.get(f"/admin/reimbursements/validations/{vid}/file")
+    assert img_res.status_code == 200 and img_res.content == png_bytes
 
-    # Re-uploading exact same bill must be flagged INGENUINE (Duplicate Submission)!
-    up2 = client.post(
-        "/reimbursements/validate",
-        files={"file": ("orchid_pune.txt", bill_txt, "text/plain")},
-        data={"city": "Pune", "category": "hotel", "nights": "1", "days_since_trip": "2"},
-    ).json()
-    assert up2["verdict"] == "INGENUINE"
-    assert up2["calculation"]["reimbursable_amount_inr"] == 0.0
+    dec_res = client.post(
+        f"/admin/reimbursements/validations/{vid}/decision",
+        json={"decision": "APPROVED", "reviewer_remark": "Approved by HR"},
+    )
+    assert dec_res.status_code == 200 and dec_res.json()["bill"]["status"] == "APPROVED"
 
 
 def test_auth_neon_rbac_strict_portal_isolation():
@@ -1014,7 +984,7 @@ def test_enterprise_market_features_workspace_compliance_trips_exports():
     assert client.emp.get("/admin/export/claims.csv").status_code == 403
     assert client.emp.get("/admin/export/audit-pack.html").status_code == 403
     csv_c = client.adm.get("/admin/export/claims.csv")
-    assert csv_c.status_code == 200 and "Validation ID" in csv_c.text
+    assert csv_c.status_code == 200 and "Bill ID" in csv_c.text and "HR Review Status" in csv_c.text
     csv_a = client.adm.get("/admin/export/approvals.csv")
     assert csv_a.status_code == 200 and "Ticket ID" in csv_a.text
     csv_comp = client.adm.get("/admin/export/compliance.csv")
@@ -1075,6 +1045,80 @@ def test_google_oauth_pkce_state_and_rbac(monkeypatch):
     # Existing Admin email CAN sign in via Google on Admin portal
     g_adm = store.authenticate_google(email=auth.DEMO_ADMIN_EMAIL, full_name="Meera Nair", expected_role="admin")
     assert g_adm["role"] == "admin"
+
+    # 5. Admin Google Sign Up via POST /auth/google/start (requires valid ADMIN_SIGNUP_CODE; never puts code in URL!)
+    monkeypatch.setenv("ADMIN_SIGNUP_CODE", "GCP-ADM-SECRET-77")
+    monkeypatch.delenv("GOOGLE_ADMIN_EMAILS", raising=False)
+    assert anon.get("/auth/status").json()["google_admin_signup_enabled"] is True
+
+    # Missing or wrong admin code rejected BEFORE redirecting to Google (403)
+    assert anon.post("/auth/google/start", json={"role": "admin", "mode": "signup", "admin_code": ""}).status_code == 403
+    assert anon.post("/auth/google/start", json={"role": "admin", "mode": "signup", "admin_code": "WRONG"}).status_code == 403
+
+    # Valid admin code starts PKCE flow, seals admin_code_verified=True in cookie, and never leaks code in URL
+    r_adm_start = anon.post(
+        "/auth/google/start",
+        json={"role": "admin", "mode": "signup", "admin_code": "GCP-ADM-SECRET-77"},
+    )
+    assert r_adm_start.status_code == 200, r_adm_start.text
+    auth_url = r_adm_start.json()["authorize_url"]
+    assert auth_url.startswith("https://accounts.google.com/o/oauth2/v2/auth?")
+    assert "code_challenge_method=S256" in auth_url
+    assert "GCP-ADM-SECRET-77" not in auth_url
+    assert auth.OAUTH_STATE_COOKIE in r_adm_start.cookies
+
+    # Complete callback with mocked Google OIDC token + userinfo endpoints -> provisions brand-new Admin!
+    import urllib.parse
+
+    parsed_qs = urllib.parse.parse_qs(urllib.parse.urlparse(auth_url).query)
+    oauth_state = parsed_qs["state"][0]
+
+    class _FakeResp:
+        def __init__(self, status_code: int, payload: dict):
+            self.status_code = status_code
+            self._payload = payload
+
+        def json(self):
+            return self._payload
+
+    class _FakeHttpxClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, url, **kwargs):
+            return _FakeResp(200, {"access_token": "fake-google-access-token"})
+
+        def get(self, url, **kwargs):
+            return _FakeResp(200, {"email": "new.gcp.admin@company.com", "email_verified": True, "name": "Kiran Admin"})
+
+    with patch("hrassist.auth.httpx.Client", _FakeHttpxClient):
+        cb = anon.get(f"/auth/google/callback?code=fake-code&state={oauth_state}", follow_redirects=False)
+        assert cb.status_code == 302
+        assert cb.headers["location"] == "/"
+        assert auth.COOKIE_NAME in cb.cookies
+
+    # Newly created Google Admin can access /admin/status (200) and is blocked from /chat (403)
+    assert anon.get("/auth/me").json()["user"]["role"] == "admin"
+    assert anon.get("/admin/status").status_code == 200
+    assert anon.post("/chat", json={"session_id": "adm-no-chat", "message": "hi"}).status_code == 403
+
+    # Existing Employee email STILL cannot elevate to Admin even with admin_code_verified=True!
+    try:
+        store.authenticate_google(
+            email="g.emp.test@example.com",
+            full_name="Priya Google",
+            expected_role="admin",
+            admin_code_verified=True,
+        )
+        raise AssertionError("Expected PermissionError for employee-to-admin elevation")
+    except PermissionError:
+        pass
 
 
 def test_true_screening_cost_reported_in_direct_variable_inr_and_eval():

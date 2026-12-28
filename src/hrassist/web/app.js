@@ -24,6 +24,9 @@ const state = {
   demoEmployeeEnabled: false,
   demoAdminEnabled: false,
   googleOAuthEnabled: false,
+  googleAdminSignupEnabled: false,
+  googleAdminAllowlistConfigured: false,
+  adminSignupEnabled: false,
   sessions: [],
   chatRetentionPolicy: "Private to your account · Safety text never stored.",
 };
@@ -294,7 +297,7 @@ const ADMIN_SECTION_META = {
   upload: ["Unified Policy Handbook", "Upload, diff, and activate company HR handbooks."],
   rules: ["Live Inline Policy Editor", "Patch rules or clauses live at ₹0.00 LLM cost with rollback."],
   compliance: ["Policy Compliance Matrix", "Employee read-acknowledgments for published policy updates."],
-  validate: ["Claim Audit & Payout", "Forensic receipt inspection, payouts, and trip bundle review."],
+  validate: ["Submitted Bills & HR Approval", "View employee-uploaded bill images and approve or reject submissions."],
   approvals: ["Approvals & Escalations", "Decide policy exceptions and publish verified HR answers."],
   analytics: ["Cost & Analytics", "Published held-out benchmarks, cost savings charts, and live production usage."],
   users: ["Users & Authentication Audit", "User directory, role isolation, and sign-in audit trail."],
@@ -338,7 +341,7 @@ $("raceModeToggle").addEventListener("click", () => {
   $("raceModeHint").classList.toggle("hidden", !state.raceMode);
   $("chatInput").placeholder = state.raceMode
     ? "Live Cost Race active — ask any HR question to compare Naive RAG vs. 4-Tier Ladder..."
-    : "Ask about HR policies, or upload a receipt to audit reimbursement...";
+    : "Ask about HR policies or upload a bill...";
   $("chatInput").focus();
 });
 
@@ -3413,12 +3416,13 @@ async function loadAnalytics() {
   }
 }
 
-/* ==================== REIMBURSEMENT BILL VALIDATION (ADMIN + CHAT UPLOAD) ==================== */
-state.selectedBillFile = null;
+/* ==================== SUBMITTED BILLS & HR MANUAL REVIEW (VALIDATOR DISABLED) ==================== */
 state.chatBillFile = null;
 state.validatedBillsCache = [];
 state.employeeBillSpaces = [];
 state.selectedBillEmployeeId = "ALL";
+state.selectedBillStatus = "ALL";
+state.billCounts = { total: 0, pending: 0, approved: 0, rejected: 0 };
 
 function initChatBillUploadUI() {
   const btn = $("chatUploadBillBtn");
@@ -3446,7 +3450,7 @@ function initChatBillUploadUI() {
 function appendQuietBillUploadConfirmation(filename) {
   const el = document.createElement("div");
   el.className = "msg msg-bot";
-  el.innerHTML = `<div class="msg-body"><p class="md-p"><strong>Bill uploaded.</strong> <span class="muted">(${escapeHtml(filename || "receipt")})</span></p></div>`;
+  el.innerHTML = `<div class="msg-body"><p class="md-p"><strong>Submitted bill.</strong> <span class="muted">(${escapeHtml(filename || "receipt")})</span></p></div>`;
   $("chatMessages").appendChild(el);
   $("chatMessages").scrollTop = $("chatMessages").scrollHeight;
 }
@@ -3467,7 +3471,7 @@ async function submitChatBillUpload(noteText) {
   $("chatBillFileInput").value = "";
   $("chatBillAttachBar").classList.add("hidden");
   $("sendBtn").disabled = true;
-  appendUserMsg(note ? `Uploaded bill: ${f.name} — ${note}` : `Uploaded bill: ${f.name}`);
+  appendUserMsg(note ? `Submitted bill: ${f.name} — ${note}` : `Submitted bill: ${f.name}`);
   setEmblemBusy(true);
 
   try {
@@ -3477,29 +3481,48 @@ async function submitChatBillUpload(noteText) {
     fd.append("file", f);
     fd.append("city", city);
     fd.append("category", "auto");
+    if (note) fd.append("note", note);
     if (nightsMatch) fd.append("nights", nightsMatch[1]);
     if (selectedTripId) fd.append("trip_id", selectedTripId);
 
     const r = await fetch("/reimbursements/validate", { method: "POST", body: fd });
     let d = null;
     try { d = await r.json(); } catch (_) {}
-    if (!r.ok || !d) throw new Error((d && d.detail) || "Please upload a valid bill or receipt image.");
+    if (!r.ok || !d) throw new Error((d && d.detail) || "Could not submit bill. Please try a PNG, JPG, WEBP, PDF, or TXT file.");
 
-    // Employee sees ONLY a quiet upload confirmation — all forensic auditing happens in HR Admin's employee space.
+    // Employee sees ONLY a submission acknowledgement; HR Admin views the uploaded image and approves/rejects.
     appendQuietBillUploadConfirmation(f.name);
-    showToast("Bill uploaded", "ok");
+    showToast("Submitted bill", "ok");
     if (state.currentUser?.role === "admin") {
       loadValidatedBillsHistory();
     } else {
       loadEmployeeWorkspace();
     }
   } catch (err) {
-    appendBotMsg({ answer: err.message || "Please upload a valid bill or receipt.", blocked: true, _clientError: true });
+    appendBotMsg({ answer: err.message || "Could not submit bill.", blocked: true, _clientError: true });
   } finally {
     setEmblemBusy(false);
     $("sendBtn").disabled = false;
     $("chatInput").focus();
   }
+}
+
+function _billStatusOf(b) {
+  const raw = String(b?.review_status || b?.status || b?.verdict || "PENDING").trim().toUpperCase();
+  return raw === "APPROVED" || raw === "REJECTED" ? raw : "PENDING";
+}
+
+function _isImageBill(b) {
+  if (b?.is_image) return true;
+  const ct = String(b?.content_type || "").toLowerCase();
+  if (ct.startsWith("image/")) return true;
+  return /\.(png|jpe?g|webp)$/i.test(String(b?.filename || ""));
+}
+
+function _isPdfBill(b) {
+  const ct = String(b?.content_type || "").toLowerCase();
+  if (ct === "application/pdf") return true;
+  return /\.pdf$/i.test(String(b?.filename || ""));
 }
 
 function _groupBillsIntoSpacesFallback(list) {
@@ -3514,21 +3537,83 @@ function _groupBillsIntoSpacesFallback(list) {
         employee_grade: b.extracted?.grade || "L1",
         department: b.department || "General",
         bill_count: 0,
-        total_claimed_inr: 0,
-        total_reimbursable_inr: 0,
-        flagged_count: 0,
+        pending_count: 0,
+        approved_count: 0,
+        rejected_count: 0,
         latest_ts: b.ts || "",
         bills: [],
       });
     }
     const sp = map.get(uid);
+    const st = _billStatusOf(b);
     sp.bill_count += 1;
-    sp.total_claimed_inr += Number(b.calculation?.claimed_total_inr || 0);
-    sp.total_reimbursable_inr += Number(b.calculation?.reimbursable_amount_inr || 0);
-    if (!isBillPreliminaryPass(b.verdict)) sp.flagged_count += 1;
+    if (st === "APPROVED") sp.approved_count += 1;
+    else if (st === "REJECTED") sp.rejected_count += 1;
+    else sp.pending_count += 1;
     sp.bills.push(b);
   }
   return Array.from(map.values());
+}
+
+async function openBillFullPreview(bill) {
+  const modal = $("billImageModal");
+  const body = $("billImageModalBody");
+  const title = $("billImageModalTitle");
+  const meta = $("billImageModalMeta");
+  const openLink = $("billImageModalOpenLink");
+  if (!modal || !body) return;
+  const fileUrl = bill.file_url || (bill.has_file && bill.validation_id ? `/admin/reimbursements/validations/${encodeURIComponent(bill.validation_id)}/file` : "");
+  const st = _billStatusOf(bill);
+  if (title) title.textContent = bill.filename || "Submitted Bill";
+  if (meta) meta.textContent = `${bill.validation_id || "BILL"} · ${bill.user_name || "Employee"} · ${st}`;
+  if (openLink) {
+    if (fileUrl) {
+      openLink.href = fileUrl;
+      openLink.classList.remove("hidden");
+    } else {
+      openLink.classList.add("hidden");
+    }
+  }
+  if (!fileUrl) {
+    body.innerHTML = `<p class="muted">No uploaded file attached to this record.</p>`;
+  } else if (_isImageBill(bill)) {
+    body.innerHTML = `<img class="bill-modal-img" src="${escapeHtml(fileUrl)}" alt="${escapeHtml(bill.filename || "Submitted bill")}" />`;
+  } else if (_isPdfBill(bill)) {
+    body.innerHTML = `<iframe class="bill-modal-pdf" src="${escapeHtml(fileUrl)}" title="${escapeHtml(bill.filename || "Submitted PDF bill")}"></iframe>`;
+  } else {
+    body.innerHTML = `<pre class="bill-modal-text">Loading bill text...</pre>`;
+    try {
+      const r = await fetch(fileUrl);
+      const txt = r.ok ? await r.text() : "Unable to load bill file.";
+      body.innerHTML = `<pre class="bill-modal-text">${escapeHtml(txt)}</pre>`;
+    } catch (_) {
+      body.innerHTML = `<p class="fail-tag">Unable to load bill file.</p>`;
+    }
+  }
+  openAccessibleModal(modal, $("closeBillImageModalBtn"));
+}
+
+async function decideSubmittedBill(validationId, decision, remark, btnEl) {
+  if (!validationId) return;
+  if (btnEl) btnEl.disabled = true;
+  setEmblemBusy(true);
+  try {
+    const r = await fetch(`/admin/reimbursements/validations/${encodeURIComponent(validationId)}/decision`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ decision, reviewer_remark: (remark || "").trim() }),
+    });
+    let d = null;
+    try { d = await r.json(); } catch (_) {}
+    if (!r.ok) throw new Error((d && d.detail) || "Could not save HR decision.");
+    showToast(decision === "APPROVED" ? "Bill approved" : "Bill rejected", "ok");
+    await loadValidatedBillsHistory();
+  } catch (err) {
+    showToast(err.message || "Failed to update bill status", "err");
+  } finally {
+    setEmblemBusy(false);
+    if (btnEl) btnEl.disabled = false;
+  }
 }
 
 function renderEmployeeBillSpaces() {
@@ -3537,6 +3622,12 @@ function renderEmployeeBillSpaces() {
   const spaces = state.employeeBillSpaces || [];
   const filterSel = $("adminBillsEmployeeFilter");
   const filterVal = state.selectedBillEmployeeId || "ALL";
+  const counts = state.billCounts || { total: 0, pending: 0, approved: 0, rejected: 0 };
+
+  if ($("billsKpiTotal")) $("billsKpiTotal").textContent = String(counts.total ?? 0);
+  if ($("billsKpiPending")) $("billsKpiPending").textContent = String(counts.pending ?? 0);
+  if ($("billsKpiApproved")) $("billsKpiApproved").textContent = String(counts.approved ?? 0);
+  if ($("billsKpiRejected")) $("billsKpiRejected").textContent = String(counts.rejected ?? 0);
 
   if (filterSel) {
     const totalBills = spaces.reduce((acc, s) => acc + (s.bill_count || 0), 0);
@@ -3562,41 +3653,90 @@ function renderEmployeeBillSpaces() {
       : spaces.filter((s) => String(s.user_id) === String(state.selectedBillEmployeeId));
 
   if (!visibleSpaces.length) {
-    wrap.innerHTML = `<p class="muted">No employee bills uploaded yet. Bills uploaded by employees in Chat appear automatically inside each employee's space here.</p>`;
+    wrap.innerHTML = `<p class="muted">No employee bills submitted yet. Bills uploaded by employees in Chat appear here with their image for HR approval or rejection.</p>`;
     return;
   }
 
-  const fmt = (n) => fmtInrCompact(n);
   const billLookup = new Map();
   let idxSeq = 0;
 
   wrap.innerHTML = `<div class="emp-bill-spaces-list">${visibleSpaces
     .map((sp) => {
       const bills = sp.bills || [];
-      const rowsHtml = bills
+      const cardsHtml = bills
         .map((b) => {
           const bKey = String(idxSeq++);
           billLookup.set(bKey, b);
-          const bPass = isBillPreliminaryPass(b.verdict);
-          const rv = b.reimbursement_verdict || (bPass ? "PARTIALLY REIMBURSABLE" : "NOT REIMBURSABLE");
-          const rvCls = rv.startsWith("FULLY") ? "check-PASS" : rv.startsWith("PARTIALLY") ? "check-WARN" : "check-FAIL";
-          const shortAuth = bPass ? `Preliminary (${b.authenticity_score}/100)` : `${b.verdict} (${b.authenticity_score}/100)`;
+          const st = _billStatusOf(b);
+          const stCls = st === "APPROVED" ? "check-PASS" : st === "REJECTED" ? "check-FAIL" : "check-WARN";
+          const fileUrl = b.file_url || (b.has_file && b.validation_id ? `/admin/reimbursements/validations/${encodeURIComponent(b.validation_id)}/file` : "");
+          const sizeKb = b.file_size ? `${Math.max(1, Math.round(Number(b.file_size) / 1024))} KB` : "";
+          const cityTxt = b.extracted?.city ? ` · ${escapeHtml(b.extracted.city)}` : "";
+          const tripBadge = b.trip_id ? `<span class="check-pill">Trip ${escapeHtml(b.trip_id)}</span>` : "";
+
+          let previewHtml = `<div class="bill-preview-placeholder muted">No file preview available</div>`;
+          if (fileUrl && _isImageBill(b)) {
+            previewHtml = `
+              <button type="button" class="bill-preview-img-btn view-bill-full-btn" data-bkey="${bKey}" title="Click to view full-size bill image">
+                <img class="bill-preview-img" src="${escapeHtml(fileUrl)}" alt="Submitted bill ${escapeHtml(b.filename || "")}" loading="lazy" />
+              </button>`;
+          } else if (fileUrl && _isPdfBill(b)) {
+            previewHtml = `
+              <div class="bill-preview-pdf-wrap">
+                <iframe class="bill-preview-pdf" src="${escapeHtml(fileUrl)}" title="${escapeHtml(b.filename || "PDF bill")}"></iframe>
+              </div>`;
+          } else if (fileUrl) {
+            previewHtml = `
+              <div class="bill-preview-placeholder">
+                <div class="muted" style="margin-bottom:6px">${escapeHtml(b.filename || "Text receipt")}</div>
+                <button type="button" class="mini-save-btn view-bill-full-btn" data-bkey="${bKey}">Open Bill Text</button>
+              </div>`;
+          }
+
+          const noteHtml = b.note
+            ? `<div class="bill-note-line"><strong>Employee note:</strong> ${escapeHtml(b.note)}</div>`
+            : "";
+          const decidedMeta = b.decided_at
+            ? `<div class="cell-sub">Decision: <strong>${escapeHtml(st)}</strong>${b.decided_by ? ` by ${escapeHtml(b.decided_by)}` : ""} · ${escapeHtml(shortTime(b.decided_at))}</div>`
+            : "";
+
           return `
-            <tr>
-              <td class="nowrap-cell"><code>${escapeHtml(b.validation_id || "VAL")}</code></td>
-              <td style="font-family:var(--font)"><strong>${escapeHtml(b.filename)}</strong><div class="cell-sub">${escapeHtml(b.extracted?.vendor_name || "Merchant")} · ${escapeHtml(b.extracted?.city || "")} · ${escapeHtml(shortTime(b.ts))}</div></td>
-              <td><span class="check-pill ${bPass ? "check-WARN" : "check-FAIL"}" title="${escapeHtml(b.verdict)}">${escapeHtml(shortAuth)}</span></td>
-              <td><span class="check-pill ${rvCls}">${escapeHtml(rv)}</span></td>
-              <td class="num-col">${fmt(b.calculation?.claimed_total_inr)}</td>
-              <td class="num-col ${bPass ? "pass-tag" : "fail-tag"}"><strong>${fmt(b.calculation?.reimbursable_amount_inr)}</strong></td>
-              <td class="nowrap-cell"><button type="button" class="mini-save-btn inspect-bill-btn" data-bkey="${bKey}">Inspect</button></td>
-            </tr>`;
+            <article class="bill-review-card" data-vid="${escapeHtml(b.validation_id || "")}">
+              <div class="bill-review-head">
+                <div class="min-w-0">
+                  <div class="bill-review-title-row">
+                    <code>${escapeHtml(b.validation_id || "BILL")}</code>
+                    <span class="check-pill ${stCls}">${escapeHtml(st)}</span>
+                    ${tripBadge}
+                  </div>
+                  <div class="bill-review-filename" title="${escapeHtml(b.filename || "")}">${escapeHtml(b.filename || "Uploaded Bill")}</div>
+                  <div class="cell-sub">${escapeHtml(shortTime(b.ts))}${cityTxt}${sizeKb ? ` · ${escapeHtml(sizeKb)}` : ""}</div>
+                </div>
+                ${fileUrl ? `<button type="button" class="btn-ghost bill-zoom-btn view-bill-full-btn" data-bkey="${bKey}">Full View</button>` : ""}
+              </div>
+
+              <div class="bill-preview-box">${previewHtml}</div>
+
+              ${noteHtml}
+              ${decidedMeta}
+
+              <div class="bill-decision-box">
+                <input
+                  type="text"
+                  class="bill-remark-input"
+                  data-vid="${escapeHtml(b.validation_id || "")}"
+                  value="${escapeHtml(b.reviewer_remark || "")}"
+                  placeholder="Optional HR remark (e.g. Approved for payout / Unclear receipt)"
+                  aria-label="HR remark for ${escapeHtml(b.validation_id || "bill")}"
+                />
+                <div class="bill-decision-actions">
+                  <button type="button" class="btn-bill-approve" data-vid="${escapeHtml(b.validation_id || "")}" ${st === "APPROVED" ? "aria-pressed=\"true\"" : ""}>${st === "APPROVED" ? "Approved" : "Approve"}</button>
+                  <button type="button" class="btn-bill-reject" data-vid="${escapeHtml(b.validation_id || "")}" ${st === "REJECTED" ? "aria-pressed=\"true\"" : ""}>${st === "REJECTED" ? "Rejected" : "Reject"}</button>
+                </div>
+              </div>
+            </article>`;
         })
         .join("");
-
-      const flagPill = sp.flagged_count > 0
-        ? `<span class="check-pill check-FAIL">${sp.flagged_count} Flagged</span>`
-        : `<span class="check-pill check-PASS">All Clear</span>`;
 
       return `
         <div class="emp-bill-space" data-emp-uid="${escapeHtml(sp.user_id)}">
@@ -3613,28 +3753,36 @@ function renderEmployeeBillSpaces() {
             </div>
             <div class="emp-bill-space-metrics">
               <span class="check-pill">${sp.bill_count} ${sp.bill_count === 1 ? "Bill" : "Bills"}</span>
-              <span class="check-pill">Claimed ${fmt(sp.total_claimed_inr)}</span>
-              <span class="check-pill check-PASS">Reimbursable ${fmt(sp.total_reimbursable_inr)}</span>
-              ${flagPill}
+              ${sp.pending_count ? `<span class="check-pill check-WARN">${sp.pending_count} Pending</span>` : ""}
+              ${sp.approved_count ? `<span class="check-pill check-PASS">${sp.approved_count} Approved</span>` : ""}
+              ${sp.rejected_count ? `<span class="check-pill check-FAIL">${sp.rejected_count} Rejected</span>` : ""}
             </div>
           </div>
-          <div class="table-scroll">
-            <table>
-              <thead><tr><th>ID</th><th>Uploaded Bill &amp; Merchant</th><th>Authenticity</th><th>Approval Verdict</th><th class="num-col">Claimed</th><th class="num-col">Reimbursable</th><th></th></tr></thead>
-              <tbody>${rowsHtml}</tbody>
-            </table>
-          </div>
+          <div class="bill-review-grid">${cardsHtml}</div>
         </div>`;
     })
     .join("")}</div>`;
 
-  wrap.querySelectorAll(".inspect-bill-btn").forEach((btn) => {
+  wrap.querySelectorAll(".view-bill-full-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
       const item = billLookup.get(btn.dataset.bkey);
-      if (item) {
-        renderBillValidationResult(item);
-        $("billResultCard")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-      }
+      if (item) openBillFullPreview(item);
+    });
+  });
+
+  wrap.querySelectorAll(".btn-bill-approve").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const vid = btn.dataset.vid;
+      const inp = wrap.querySelector(`.bill-remark-input[data-vid="${CSS.escape(vid)}"]`);
+      decideSubmittedBill(vid, "APPROVED", inp ? inp.value : "", btn);
+    });
+  });
+
+  wrap.querySelectorAll(".btn-bill-reject").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const vid = btn.dataset.vid;
+      const inp = wrap.querySelector(`.bill-remark-input[data-vid="${CSS.escape(vid)}"]`);
+      decideSubmittedBill(vid, "REJECTED", inp ? inp.value : "", btn);
     });
   });
 }
@@ -3643,17 +3791,32 @@ async function loadValidatedBillsHistory() {
   const wrap = $("validatedBillsTable");
   if (!wrap) return;
   try {
-    const r = await fetch("/admin/reimbursements/validations");
+    const qs = state.selectedBillStatus && state.selectedBillStatus !== "ALL"
+      ? `?status=${encodeURIComponent(state.selectedBillStatus)}`
+      : "";
+    const r = await fetch(`/admin/reimbursements/validations${qs}`);
     if (!r.ok) return;
     const data = await r.json();
     const list = data.validations || [];
     state.validatedBillsCache = list;
+    if (data.counts) {
+      state.billCounts = data.counts;
+    } else {
+      state.billCounts = {
+        total: list.length,
+        pending: list.filter((b) => _billStatusOf(b) === "PENDING").length,
+        approved: list.filter((b) => _billStatusOf(b) === "APPROVED").length,
+        rejected: list.filter((b) => _billStatusOf(b) === "REJECTED").length,
+      };
+    }
     state.employeeBillSpaces =
       Array.isArray(data.employee_spaces) && data.employee_spaces.length
         ? data.employee_spaces
         : _groupBillsIntoSpacesFallback(list);
     renderEmployeeBillSpaces();
-  } catch (_) {}
+  } catch (err) {
+    renderPanelError(wrap, "Could not load submitted bills: " + (err?.message || "network error"), loadValidatedBillsHistory);
+  }
 }
 
 function openEmployeeBillSpace(userId) {
@@ -3668,6 +3831,17 @@ function initBillValidatorUI() {
   const refBtn = $("refreshBillsQueueBtn");
   const clrBtn = $("clearBillsQueueBtn");
   const filterSel = $("adminBillsEmployeeFilter");
+  const statusPills = $("billStatusFilterPills");
+  const closeImgBtn = $("closeBillImageModalBtn");
+  const imgModal = $("billImageModal");
+
+  if (closeImgBtn && imgModal) {
+    closeImgBtn.addEventListener("click", () => closeAccessibleModal(imgModal));
+    imgModal.addEventListener("click", (e) => {
+      if (e.target === imgModal) closeAccessibleModal(imgModal);
+    });
+  }
+
   if (refBtn) refBtn.addEventListener("click", loadValidatedBillsHistory);
   if (filterSel) {
     filterSel.addEventListener("change", () => {
@@ -3675,203 +3849,35 @@ function initBillValidatorUI() {
       renderEmployeeBillSpaces();
     });
   }
-  if (clrBtn) {
-    clrBtn.addEventListener("click", async () => {
-      await fetch("/admin/reimbursements/validations", { method: "DELETE" });
-      state.selectedBillEmployeeId = "ALL";
-      loadValidatedBillsHistory();
+  if (statusPills) {
+    statusPills.querySelectorAll(".mode-pill").forEach((pill) => {
+      pill.addEventListener("click", () => {
+        statusPills.querySelectorAll(".mode-pill").forEach((p) => p.classList.remove("active"));
+        pill.classList.add("active");
+        state.selectedBillStatus = pill.dataset.bstatus || "ALL";
+        loadValidatedBillsHistory();
+      });
     });
   }
-  const dropzone = $("billDropzone");
-  const fileInput = $("billFileInput");
-  if (!dropzone || !fileInput) return;
-
-  const setBillFile = (f) => {
-    if (!f) return;
-    state.selectedBillFile = f;
-    $("billDropzoneTitle").textContent = `Selected: ${f.name} (${Math.max(1, Math.round(f.size / 1024))} KB)`;
-  };
-
-  fileInput.addEventListener("change", () => setBillFile(fileInput.files[0]));
-  dropzone.addEventListener("dragover", (e) => {
-    e.preventDefault();
-    dropzone.classList.add("dragover");
-  });
-  dropzone.addEventListener("dragleave", () => dropzone.classList.remove("dragover"));
-  dropzone.addEventListener("drop", (e) => {
-    e.preventDefault();
-    dropzone.classList.remove("dragover");
-    setBillFile(e.dataTransfer.files[0]);
-  });
-
-  $("billValidateForm").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    if (!state.selectedBillFile) return showToast("Select a bill or choose one of the sample bills below.", "err");
-    if (state.selectedBillFile.size > MAX_UPLOAD_BYTES) return showToast("Bill file exceeds the 4 MB upload limit.", "err");
-    const btn = $("billValidateBtn");
-    btn.disabled = true;
-    btn.textContent = "Validating bill & calculating payout...";
-    setEmblemBusy(true);
-    try {
-      const fd = new FormData();
-      fd.append("file", state.selectedBillFile);
-      const empIdVal = ($("billEmployeeSelect")?.value || "").trim();
-      if (empIdVal) fd.append("employee_id", empIdVal);
-      fd.append("city", $("billCityInput").value.trim() || "Mumbai");
-      fd.append("category", $("billCategorySelect").value);
-      const nVal = $("billNightsInput").value.trim();
-      if (nVal) fd.append("nights", nVal);
-      const dVal = $("billDaysSinceInput").value.trim();
-      if (dVal) fd.append("days_since_trip", dVal);
-
-      const r = await fetch("/reimbursements/validate", { method: "POST", body: fd });
-      let data = null;
-      try { data = await r.json(); } catch (_) {}
-      if (!r.ok || !data) throw new Error((data && data.detail) || "Bill validation failed. Please check the file and try again.");
-      renderBillValidationResult(data);
-      loadValidatedBillsHistory();
-    } catch (err) {
-      $("billResultEmpty").classList.add("hidden");
-      $("billResultContent").classList.remove("hidden");
-      $("billResultContent").innerHTML = `<p class="fail-tag">Validation error: ${escapeHtml(err.message)}</p>`;
-    } finally {
-      setEmblemBusy(false);
-      btn.disabled = false;
-      btn.textContent = "Validate Bill & Calculate Reimbursement";
-    }
-  });
-
-  document.querySelectorAll(".sample-bill-btn").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const sid = btn.dataset.sample;
-      setEmblemBusy(true);
-      try {
-        const r = await fetch("/reimbursements/validate-sample", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ sample_id: sid }),
-        });
-        const data = await r.json();
-        if (!r.ok) throw new Error(data.detail || "Sample validation failed");
-        renderBillValidationResult(data);
-      } catch (err) {
-        $("billResultEmpty").classList.add("hidden");
-        $("billResultContent").classList.remove("hidden");
-        $("billResultContent").innerHTML = `<p class="fail-tag">Error: ${escapeHtml(err.message)}</p>`;
-      } finally {
-        setEmblemBusy(false);
+  if (clrBtn) {
+    clrBtn.addEventListener("click", async () => {
+      const ok = await showConfirmDialog(
+        "Clear All Submitted Bills",
+        "Remove all submitted bills and uploaded images from the HR queue?",
+        "Clear All"
+      );
+      if (!ok) return;
+      const r = await fetch("/admin/reimbursements/validations", { method: "DELETE" });
+      if (r.ok) {
+        state.selectedBillEmployeeId = "ALL";
+        state.selectedBillStatus = "ALL";
+        showToast("Submitted bills cleared", "ok");
+        loadValidatedBillsHistory();
+      } else {
+        showToast("Could not clear submitted bills", "err");
       }
     });
-  });
-}
-
-function renderBillValidationResult(d) {
-  $("billResultEmpty").classList.add("hidden");
-  const wrap = $("billResultContent");
-  wrap.classList.remove("hidden");
-
-  const isPass = isBillPreliminaryPass(d.verdict);
-  const rVerdict = d.reimbursement_verdict || (isPass ? "PARTIALLY REIMBURSABLE" : "NOT REIMBURSABLE");
-  const rClass = rVerdict.startsWith("FULLY") ? "FULLY" : rVerdict.startsWith("PARTIALLY") ? "PARTIALLY" : "NOT";
-  const calc = d.calculation || {};
-  const ext = d.extracted || {};
-  const fmt = (n) => fmtInrCompact(n);
-  const sampleBadge = d.is_sample
-    ? `<span class="check-pill check-WARN" style="margin-left:8px">Sample Preview · Not Saved</span>`
-    : "";
-
-  const checksHtml = (d.forensic_checks || [])
-    .map(
-      (c) => `
-      <tr>
-        <td style="font-family:var(--font)"><strong>${escapeHtml(c.name)}</strong></td>
-        <td><span class="check-pill check-${escapeHtml(c.status)}">${escapeHtml(c.status)}</span></td>
-        <td style="font-family:var(--font)">${escapeHtml(c.detail)}</td>
-      </tr>`
-    )
-    .join("");
-
-  const dedList = calc.deductions || [];
-  const dedHtml = dedList.length
-    ? `<div class="rule-section-box" style="margin-top:12px">
-        <div class="rule-section-title">Ineligible Deductions Applied</div>
-        <table>
-          <thead><tr><th>Item</th><th class="num-col">Deducted</th><th>Clause &amp; Reason</th></tr></thead>
-          <tbody>${dedList
-            .map(
-              (x) => `
-              <tr>
-                <td style="font-family:var(--font)">${escapeHtml(x.item)}</td>
-                <td class="num-col fail-tag">-${fmt(x.amount)}</td>
-                <td style="font-family:var(--font)">Clause ${escapeHtml(x.clause)} — ${escapeHtml(x.reason)}</td>
-              </tr>`
-            )
-            .join("")}</tbody>
-        </table>
-      </div>`
-    : "";
-
-  const notesHtml = (d.policy_notes || []).length
-    ? `<div class="${isPass ? "bill-note-warn" : "bill-note-err"}">
-        ${d.policy_notes.map((n) => `<div>• ${escapeHtml(n)}</div>`).join("")}
-      </div>`
-    : "";
-
-  const aprBtnHtml =
-    isPass && d.requires_approval
-      ? `<div style="margin-top:12px; padding:10px 12px; border-radius:8px; border:1px solid var(--champagne-border); background:var(--champagne-soft); font-size:0.8rem">
-          <strong>Exception Review Required:</strong> ${escapeHtml(d.approval_reason || "Exceeds active policy cap — review in Approvals & Escalations queue.")}
-        </div>`
-      : "";
-
-  wrap.innerHTML = `
-    <div class="verdict-banner verdict-${rClass}">
-      <div>
-        <span class="verdict-badge">${escapeHtml(rVerdict)}</span>
-        <span class="check-pill ${isPass ? "check-WARN" : "check-FAIL"}" style="margin-left:8px">${escapeHtml(d.verdict)}</span>
-        ${sampleBadge}
-        <div class="muted" style="margin-top:6px; font-size:0.78rem">${escapeHtml(d.filename || "")} · ${escapeHtml(ext.vendor_name || "Unknown Merchant")} · ${escapeHtml(ext.grade || "L1")} ${escapeHtml(ext.city || "")} (${escapeHtml(ext.city_tier || "")})</div>
-      </div>
-      <div class="verdict-score">Preliminary Score: <strong>${d.authenticity_score}/100</strong></div>
-    </div>
-
-    <div class="bill-kpi-grid">
-      <div class="bill-kpi">
-        <div class="bill-kpi-lbl">Claimed Total</div>
-        <div class="bill-kpi-val">${fmt(calc.claimed_total_inr)}</div>
-      </div>
-      <div class="bill-kpi">
-        <div class="bill-kpi-lbl">Deductions</div>
-        <div class="bill-kpi-val bill-val-deduct">-${fmt(calc.ineligible_deductions_inr)}</div>
-      </div>
-      <div class="bill-kpi">
-        <div class="bill-kpi-lbl">Employee Borne</div>
-        <div class="bill-kpi-val">${fmt(calc.employee_borne_inr)}</div>
-      </div>
-      <div class="bill-kpi ${isPass ? "highlight" : "highlight-danger"}">
-        <div class="bill-kpi-lbl">Reimbursable</div>
-        <div class="bill-kpi-val ${isPass ? "bill-val-ok" : "bill-val-err"}">${fmt(calc.reimbursable_amount_inr)}</div>
-      </div>
-    </div>
-
-    <div class="muted" style="font-size:0.79rem; margin-bottom:10px">
-      <strong>Policy Rule Applied:</strong> ${escapeHtml(calc.cap_label || "")}
-    </div>
-
-    <div class="rule-section-box">
-      <div class="rule-section-title">Forensic Authenticity Checks</div>
-      <div class="table-scroll">
-        <table>
-          <thead><tr><th>Check</th><th>Status</th><th>Finding</th></tr></thead>
-          <tbody>${checksHtml}</tbody>
-        </table>
-      </div>
-    </div>
-
-    ${dedHtml}
-    ${notesHtml}
-    ${aprBtnHtml}
-  `;
+  }
 }
 
 /* ==================== ENTERPRISE WORKSPACE, LEAVE WALLET, TRIPS & COMPLIANCE ==================== */
@@ -3973,7 +3979,7 @@ async function loadEmployeeWorkspace() {
         : `<div class="rail-empty">No approval tickets yet.</div>`;
     }
 
-    // 4. My Claims Ledger (quiet upload confirmation — HR reviews forensic verdicts in Admin space)
+    // 4. My Claims Ledger (submission acknowledgement + HR manual review status)
     const claimsWrap = $("empClaimsWrap");
     const claims = d.claims || [];
     if (claimsWrap) {
@@ -3981,14 +3987,24 @@ async function loadEmployeeWorkspace() {
         ? claims
             .slice(0, 8)
             .map((c) => {
+              const st = _billStatusOf(c);
+              const badgeText = st === "APPROVED" ? "Approved" : st === "REJECTED" ? "Rejected" : "Submitted";
+              const badgeCls = st === "APPROVED" ? "check-PASS" : st === "REJECTED" ? "check-FAIL" : "check-WARN";
+              const subText = c.reviewer_remark
+                ? c.reviewer_remark
+                : st === "APPROVED"
+                ? "Approved by HR"
+                : st === "REJECTED"
+                ? "Rejected by HR"
+                : "Submitted — awaiting HR review";
               return `
                 <div class="rail-item">
                   <div class="rail-item-top">
-                    <strong>${escapeHtml(c.filename || "Uploaded Bill")}</strong>
-                    <span class="check-pill check-PASS">Uploaded</span>
+                    <strong>${escapeHtml(c.filename || "Submitted Bill")}</strong>
+                    <span class="check-pill ${badgeCls}">${escapeHtml(badgeText)}</span>
                   </div>
                   <div class="rail-item-top">
-                    <span class="muted" style="font-size:0.72rem">Submitted to HR</span>
+                    <span class="muted" style="font-size:0.72rem">${escapeHtml(subText)}</span>
                     <span class="muted" style="font-size:0.72rem">${escapeHtml(shortTime(c.ts))}</span>
                   </div>
                 </div>`;
@@ -4425,10 +4441,32 @@ function syncAuthPortalFormUI() {
   const gWrap = $("googleAuthWrap");
   const gBtn = $("googleSignInBtn");
   const gLbl = $("googleSignInLabel");
-  const showGoogle = Boolean(state.googleOAuthEnabled) && !(isSignup && isAdmin);
+  const gHint = $("googleAdminHint");
+  const showGoogle = Boolean(state.googleOAuthEnabled);
   if (gWrap) gWrap.classList.toggle("hidden", !showGoogle);
-  if (gBtn) gBtn.setAttribute("href", `/auth/google/start?role=${encodeURIComponent(state.authRole)}`);
-  if (gLbl) gLbl.textContent = isAdmin ? "Continue with Google (Admin)" : "Continue with Google";
+  if (gBtn) gBtn.setAttribute("href", `/auth/google/start?role=${encodeURIComponent(state.authRole)}&mode=${encodeURIComponent(state.authMode)}`);
+  if (gLbl) {
+    if (isAdmin) {
+      gLbl.textContent = isSignup ? "Sign up with Google (Admin)" : "Sign in with Google (Admin)";
+    } else {
+      gLbl.textContent = isSignup ? "Sign up with Google" : "Sign in with Google";
+    }
+  }
+  if (gHint) {
+    const showHint = showGoogle && isAdmin && isSignup;
+    gHint.classList.toggle("hidden", !showHint);
+    if (showHint) {
+      if (!state.googleAdminSignupEnabled) {
+        gHint.textContent = "Admin Google sign-up requires ADMIN_SIGNUP_CODE or GOOGLE_ADMIN_EMAILS to be configured on the server.";
+      } else if (state.googleAdminAllowlistConfigured && !state.adminSignupEnabled) {
+        gHint.textContent = "Sign up with an allowlisted administrator Google email.";
+      } else if (state.googleAdminAllowlistConfigured) {
+        gHint.textContent = "Enter your Administrator Access Code above (or use an allowlisted admin Google email), then click Sign up with Google (Admin).";
+      } else {
+        gHint.textContent = "Enter your Administrator Access Code above, then click Sign up with Google (Admin).";
+      }
+    }
+  }
 
   clearAuthFieldErrors();
   showAuthAlert("");
@@ -4438,14 +4476,19 @@ async function loadAuthStorageStatus() {
   const params = new URLSearchParams(window.location.search);
   const oauthErr = params.get("auth_error");
   const oauthRole = params.get("auth_role");
+  const oauthMode = params.get("auth_mode");
   if (oauthRole === "admin" || oauthRole === "employee") {
     state.authRole = oauthRole;
+  }
+  if (oauthMode === "login" || oauthMode === "signup") {
+    state.authMode = oauthMode;
   }
   syncAuthPortalFormUI();
   if (oauthErr) {
     showAuthAlert(oauthErr);
     params.delete("auth_error");
     params.delete("auth_role");
+    params.delete("auth_mode");
     const qs = params.toString();
     try { window.history.replaceState({}, "", window.location.pathname + (qs ? `?${qs}` : "")); } catch (_) {}
   }
@@ -4459,6 +4502,9 @@ async function loadAuthStorageStatus() {
     state.demoEmployeeEnabled = d.demo_employee_enabled === true;
     state.demoAdminEnabled = d.demo_admin_enabled === true;
     state.googleOAuthEnabled = d.google_oauth_enabled === true;
+    state.googleAdminSignupEnabled = d.google_admin_signup_enabled === true;
+    state.googleAdminAllowlistConfigured = d.google_admin_allowlist_configured === true;
+    state.adminSignupEnabled = d.admin_signup_enabled === true;
     syncAuthPortalFormUI();
     if (oauthErr) showAuthAlert(oauthErr);
   } catch (_) {}
@@ -4637,7 +4683,8 @@ async function loadUsersDirectory() {
       ? `<table><thead><tr><th>Time</th><th>Email</th><th>Role</th><th>Event</th></tr></thead><tbody>${logs
           .slice(0, 20)
           .map((l) => {
-            const cls = l.event_type === "login_failed" || l.event_type === "role_mismatch" ? "check-FAIL" : "check-PASS";
+            const failEvents = new Set(["login_failed", "role_mismatch", "google_admin_denied", "google_admin_code_invalid", "demo_disabled"]);
+            const cls = failEvents.has(String(l.event_type || "")) ? "check-FAIL" : "check-PASS";
             return `<tr>
               <td>${escapeHtml(shortTime(l.ts))}</td>
               <td style="font-family:var(--font)">${escapeHtml(l.email)}</td>
@@ -4667,6 +4714,58 @@ function initAuthPortal() {
       syncAuthPortalFormUI();
     });
   });
+
+  const gSignInBtn = $("googleSignInBtn");
+  if (gSignInBtn) {
+    gSignInBtn.addEventListener("click", async (e) => {
+      e.preventDefault();
+      clearAuthFieldErrors();
+      showAuthAlert("");
+      const isAdmin = state.authRole === "admin";
+      const isSignup = state.authMode === "signup";
+      const adminCode = isAdmin && isSignup ? ($("authAdminCode")?.value || "").trim() : "";
+
+      if (isAdmin && isSignup && !adminCode && !state.googleAdminAllowlistConfigured) {
+        setAuthFieldError("authAdminCode", "authAdminCodeError", "Enter your Administrator Access Code above to sign up as an Admin with Google.");
+        $("authAdminCode")?.focus();
+        return;
+      }
+
+      const gLbl = $("googleSignInLabel");
+      const prevLbl = gLbl ? gLbl.textContent : "";
+      gSignInBtn.classList.add("disabled");
+      if (gLbl) gLbl.textContent = "Redirecting to Google...";
+      try {
+        const payload = {
+          role: state.authRole,
+          mode: state.authMode,
+          admin_code: adminCode,
+          employee_grade: !isAdmin && isSignup ? ($("authGrade")?.value || "L3") : null,
+          department: !isAdmin && isSignup ? ($("authDept")?.value || "").trim() : "",
+        };
+        const r = await fetch("/auth/google/start", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        let data = null;
+        try { data = await r.json(); } catch (_) {}
+        if (!r.ok || !data?.authorize_url) {
+          const msg = (data && data.detail) || "Could not start Google sign-in.";
+          if (isAdmin && isSignup && msg.toLowerCase().includes("code")) {
+            setAuthFieldError("authAdminCode", "authAdminCodeError", msg);
+            $("authAdminCode")?.focus();
+          }
+          throw new Error(msg);
+        }
+        window.location.href = data.authorize_url;
+      } catch (err) {
+        showAuthAlert(err.message || "Could not start Google sign-in.");
+        gSignInBtn.classList.remove("disabled");
+        if (gLbl) gLbl.textContent = prevLbl;
+      }
+    });
+  }
 
   $("fillDemoCredsBtn").addEventListener("click", async () => {
     const btn = $("fillDemoCredsBtn");

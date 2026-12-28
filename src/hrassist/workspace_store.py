@@ -48,6 +48,16 @@ PG_WORKSPACE_DDL = (
     )
     """,
     """
+    CREATE TABLE IF NOT EXISTS heyhr_claim_files (
+        validation_id TEXT PRIMARY KEY,
+        filename TEXT NOT NULL,
+        content_type TEXT NOT NULL,
+        file_size INTEGER NOT NULL DEFAULT 0,
+        file_bytes BYTEA NOT NULL,
+        ts TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+    """,
+    """
     CREATE TABLE IF NOT EXISTS heyhr_seen_bills (
         fingerprint TEXT PRIMARY KEY,
         filename TEXT NOT NULL,
@@ -115,6 +125,14 @@ CREATE TABLE IF NOT EXISTS heyhr_claims (
     requires_approval INTEGER NOT NULL DEFAULT 0,
     trip_id TEXT,
     payload_json TEXT NOT NULL,
+    ts TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS heyhr_claim_files (
+    validation_id TEXT PRIMARY KEY,
+    filename TEXT NOT NULL,
+    content_type TEXT NOT NULL,
+    file_size INTEGER NOT NULL DEFAULT 0,
+    file_bytes BLOB NOT NULL,
     ts TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS heyhr_seen_bills (
@@ -250,8 +268,145 @@ class WorkspaceStore:
         self.record_bill_fingerprint(bill_hash, inv_key, filename, user_id=user_id)
         return False
 
+    # -------------------- CLAIM FILES & HR DECISIONS --------------------
+    def save_claim_file(
+        self,
+        validation_id: str,
+        filename: str,
+        content_type: str,
+        raw_bytes: bytes,
+    ) -> None:
+        """Persist raw uploaded bill file bytes so HR Admin can view the exact image/document."""
+        self._ensure_ready()
+        now_iso = datetime.now(timezone.utc).isoformat()
+        fsize = len(raw_bytes)
+        if self._dsn:
+            with self._connect_pg(self._dsn) as con:
+                con.execute(
+                    """
+                    INSERT INTO heyhr_claim_files (validation_id, filename, content_type, file_size, file_bytes)
+                    VALUES (%s, %s, %s, %s, %s)
+                    ON CONFLICT (validation_id) DO UPDATE
+                      SET filename=EXCLUDED.filename,
+                          content_type=EXCLUDED.content_type,
+                          file_size=EXCLUDED.file_size,
+                          file_bytes=EXCLUDED.file_bytes,
+                          ts=NOW()
+                    """,
+                    (validation_id, filename, content_type, fsize, raw_bytes),
+                )
+        else:
+            with self._connect_sqlite() as con:
+                con.execute(
+                    """
+                    INSERT OR REPLACE INTO heyhr_claim_files
+                        (validation_id, filename, content_type, file_size, file_bytes, ts)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (validation_id, filename, content_type, fsize, sqlite3.Binary(raw_bytes), now_iso),
+                )
+                con.commit()
+
+    def get_claim_file(self, validation_id: str) -> dict[str, Any] | None:
+        """Fetch raw uploaded bill bytes & MIME type for HR Admin display."""
+        self._ensure_ready()
+        if self._dsn:
+            with self._connect_pg(self._dsn) as con:
+                row = con.execute(
+                    "SELECT validation_id, filename, content_type, file_size, file_bytes FROM heyhr_claim_files WHERE validation_id=%s",
+                    (validation_id,),
+                ).fetchone()
+        else:
+            with self._connect_sqlite() as con:
+                row = con.execute(
+                    "SELECT validation_id, filename, content_type, file_size, file_bytes FROM heyhr_claim_files WHERE validation_id=?",
+                    (validation_id,),
+                ).fetchone()
+        if not row:
+            return None
+        d = dict(row)
+        raw = d.get("file_bytes")
+        if isinstance(raw, memoryview):
+            raw = raw.tobytes()
+        elif isinstance(raw, bytearray):
+            raw = bytes(raw)
+        d["file_bytes"] = raw if isinstance(raw, bytes) else bytes(raw or b"")
+        return d
+
+    def get_claim(self, validation_id: str) -> dict[str, Any] | None:
+        self._ensure_ready()
+        if self._dsn:
+            with self._connect_pg(self._dsn) as con:
+                row = con.execute("SELECT payload_json FROM heyhr_claims WHERE validation_id=%s", (validation_id,)).fetchone()
+        else:
+            with self._connect_sqlite() as con:
+                row = con.execute("SELECT payload_json FROM heyhr_claims WHERE validation_id=?", (validation_id,)).fetchone()
+        if not row:
+            return None
+        try:
+            return json.loads(row["payload_json"])
+        except Exception:
+            return None
+
+    def decide_claim(
+        self,
+        validation_id: str,
+        decision: str,
+        reviewer_remark: str = "",
+        decided_by: str = "",
+    ) -> dict[str, Any]:
+        """Record HR Admin approval or rejection on a submitted bill."""
+        self._ensure_ready()
+        dec = (decision or "").strip().upper()
+        if dec not in ("APPROVED", "REJECTED"):
+            raise ValueError("Decision must be APPROVED or REJECTED.")
+        claim = self.get_claim(validation_id)
+        if not claim:
+            raise KeyError("Submitted bill not found.")
+        now_iso = datetime.now(timezone.utc).isoformat()
+        remark_clean = (reviewer_remark or "").strip()[:300]
+        claim["status"] = dec
+        claim["review_status"] = dec
+        claim["verdict"] = dec
+        claim["reimbursement_verdict"] = dec
+        claim["reviewer_remark"] = remark_clean
+        claim["decided_at"] = now_iso
+        if decided_by:
+            claim["decided_by"] = decided_by[:120]
+        payload_json = json.dumps(claim, default=str)
+        if self._dsn:
+            with self._connect_pg(self._dsn) as con:
+                con.execute(
+                    """
+                    UPDATE heyhr_claims
+                    SET verdict=%s, reimbursement_verdict=%s, payload_json=%s
+                    WHERE validation_id=%s
+                    """,
+                    (dec, dec, payload_json, validation_id),
+                )
+        else:
+            with self._connect_sqlite() as con:
+                con.execute(
+                    """
+                    UPDATE heyhr_claims
+                    SET verdict=?, reimbursement_verdict=?, payload_json=?
+                    WHERE validation_id=?
+                    """,
+                    (dec, dec, payload_json, validation_id),
+                )
+                con.commit()
+        return claim
+
     # -------------------- CLAIMS --------------------
-    def save_claim(self, user: dict[str, Any] | None, result: dict[str, Any], *, trip_id: str | None = None) -> dict[str, Any]:
+    def save_claim(
+        self,
+        user: dict[str, Any] | None,
+        result: dict[str, Any],
+        *,
+        trip_id: str | None = None,
+        file_bytes: bytes | None = None,
+        content_type: str | None = None,
+    ) -> dict[str, Any]:
         self._ensure_ready()
         uid = (user or {}).get("uid") or "anon"
         email = (user or {}).get("email") or "employee@heyhr.ai"
@@ -264,6 +419,12 @@ class WorkspaceStore:
         enriched["user_name"] = name
         if trip_id:
             enriched["trip_id"] = trip_id
+        if file_bytes is not None:
+            enriched["has_file"] = True
+            enriched["file_size"] = len(file_bytes)
+            if content_type:
+                enriched["content_type"] = content_type
+            enriched.setdefault("file_url", f"/admin/reimbursements/validations/{enriched['validation_id']}/file")
         payload_json = json.dumps(enriched, default=str)
         now_iso = datetime.now(timezone.utc).isoformat()
 
@@ -279,8 +440,8 @@ class WorkspaceStore:
             ext.get("category"),
             ext.get("city"),
             ext.get("grade"),
-            enriched.get("verdict") or "INGENUINE",
-            enriched.get("reimbursement_verdict") or "NOT REIMBURSABLE",
+            enriched.get("verdict") or enriched.get("status") or "PENDING",
+            enriched.get("reimbursement_verdict") or enriched.get("status") or "PENDING",
             int(enriched.get("authenticity_score") or 0),
             float(calc.get("claimed_total_inr") or 0.0),
             float(calc.get("ineligible_deductions_inr") or 0.0),
@@ -318,6 +479,13 @@ class WorkspaceStore:
                     vals[:18] + (1 if vals[18] else 0, vals[19], vals[20], now_iso),
                 )
                 con.commit()
+        if file_bytes is not None:
+            self.save_claim_file(
+                enriched["validation_id"],
+                enriched.get("filename") or "receipt",
+                content_type or enriched.get("content_type") or "application/octet-stream",
+                file_bytes,
+            )
         if trip_id:
             self._recompute_trip_totals(trip_id)
         return enriched
@@ -355,11 +523,13 @@ class WorkspaceStore:
         if self._dsn:
             with self._connect_pg(self._dsn) as con:
                 cnt = con.execute("SELECT COUNT(*) AS c FROM heyhr_claims").fetchone()["c"]
+                con.execute("DELETE FROM heyhr_claim_files")
                 con.execute("DELETE FROM heyhr_claims")
                 con.execute("DELETE FROM heyhr_seen_bills")
                 return int(cnt)
         with self._connect_sqlite() as con:
             cnt = con.execute("SELECT COUNT(*) AS c FROM heyhr_claims").fetchone()["c"]
+            con.execute("DELETE FROM heyhr_claim_files")
             con.execute("DELETE FROM heyhr_claims")
             con.execute("DELETE FROM heyhr_seen_bills")
             con.commit()
@@ -642,3 +812,148 @@ def get_workspace_store() -> WorkspaceStore:
     if _default_workspace_store is None:
         _default_workspace_store = WorkspaceStore()
     return _default_workspace_store
+
+
+ALLOWED_BILL_EXTENSIONS: dict[str, str] = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".pdf": "application/pdf",
+    ".txt": "text/plain; charset=utf-8",
+}
+
+
+def detect_safe_bill_media_type(filename: str, raw_bytes: bytes) -> tuple[str, str]:
+    """Validate uploaded bill extension and return (safe_filename, safe_content_type).
+
+    Blocks executable/XSS-capable types (.svg, .html, .js, etc.) while allowing images, PDFs, and TXT bills.
+    """
+    base = Path(filename or "bill.png").name
+    safe_fn = re.sub(r'["\\\r\n;]+', "_", base).strip() or "bill.png"
+    ext = ("." + safe_fn.rsplit(".", 1)[-1].lower()) if "." in safe_fn else ""
+    if ext not in ALLOWED_BILL_EXTENSIONS:
+        raise ValueError(
+            "Unsupported bill file type. Please upload a bill image (PNG, JPG, WEBP), PDF, or TXT file."
+        )
+    # Prefer magic-byte MIME detection when present so browser renders exact binary format safely
+    if raw_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+        return safe_fn, "image/png"
+    if raw_bytes.startswith(b"\xff\xd8\xff"):
+        return safe_fn, "image/jpeg"
+    if len(raw_bytes) >= 12 and raw_bytes[:4] == b"RIFF" and raw_bytes[8:12] == b"WEBP":
+        return safe_fn, "image/webp"
+    if raw_bytes.startswith(b"%PDF-"):
+        return safe_fn, "application/pdf"
+    return safe_fn, ALLOWED_BILL_EXTENSIONS[ext]
+
+
+def normalize_bill_status(claim: dict[str, Any]) -> str:
+    """Return canonical HR manual-review status: PENDING | APPROVED | REJECTED."""
+    raw = str(
+        claim.get("review_status")
+        or claim.get("status")
+        or claim.get("verdict")
+        or "PENDING"
+    ).strip().upper()
+    if raw in ("APPROVED", "REJECTED", "PENDING"):
+        return raw
+    return "PENDING"
+
+
+def build_submitted_bill_record(
+    *,
+    filename: str,
+    raw_bytes: bytes,
+    grade: str,
+    city: str = "Mumbai",
+    category: str = "auto",
+    nights: int | None = None,
+    days_since_trip: int | None = None,
+    note: str = "",
+) -> tuple[dict[str, Any], str]:
+    """Create a direct manual-review bill submission record (automated validator disabled)."""
+    safe_fn, content_type = detect_safe_bill_media_type(filename, raw_bytes)
+    vid = f"VAL-{uuid.uuid4().hex[:6].upper()}"
+    now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    grade_u = (grade or "L1").strip().upper()
+    if grade_u not in ("L1", "L2", "L3", "L4", "L5"):
+        grade_u = "L1"
+    clean_city = (city or "").strip()[:80] or "Mumbai"
+    clean_note = (note or "").strip()[:300]
+    is_img = content_type.startswith("image/")
+    record: dict[str, Any] = {
+        "validation_id": vid,
+        "ts": now_iso,
+        "status": "PENDING",
+        "review_status": "PENDING",
+        "verdict": "PENDING",
+        "reimbursement_verdict": "PENDING",
+        "authenticity_score": 0,
+        "validator_disabled": True,
+        "reviewer_remark": "",
+        "decided_at": None,
+        "decided_by": "",
+        "filename": safe_fn,
+        "content_type": content_type,
+        "is_image": is_img,
+        "file_size": len(raw_bytes),
+        "has_file": True,
+        "file_url": f"/admin/reimbursements/validations/{vid}/file",
+        "note": clean_note,
+        "extracted": {
+            "vendor_name": None,
+            "invoice_number": None,
+            "invoice_date": None,
+            "gstin": None,
+            "category": (category or "auto").strip().lower()[:40],
+            "grade": grade_u,
+            "city": clean_city,
+            "nights_or_days": nights,
+            "days_since_trip": days_since_trip,
+            "grand_total": 0.0,
+        },
+        "calculation": {
+            "claimed_total_inr": 0.0,
+            "ineligible_deductions_inr": 0.0,
+            "reimbursable_amount_inr": 0.0,
+            "employee_borne_inr": 0.0,
+            "deductions": [],
+        },
+        "forensic_checks": [],
+        "policy_notes": [],
+        "requires_approval": True,
+        "bill_uploaded": True,
+        "employee_message": "Submitted bill.",
+        "message": "Submitted bill.",
+    }
+    return record, content_type
+
+
+def employee_bill_acknowledgement(claim: dict[str, Any]) -> dict[str, Any]:
+    """Minimal submission acknowledgement payload returned to employees on upload."""
+    return {
+        "validation_id": claim.get("validation_id"),
+        "bill_uploaded": True,
+        "status": normalize_bill_status(claim),
+        "filename": claim.get("filename") or "bill",
+        "employee_message": "Submitted bill.",
+        "message": "Submitted bill.",
+        "trip_id": claim.get("trip_id"),
+    }
+
+
+def employee_claim_summary(claim: dict[str, Any]) -> dict[str, Any]:
+    """Clean employee-facing claim ledger row (no internal forensic fields)."""
+    ext = claim.get("extracted") or {}
+    return {
+        "validation_id": claim.get("validation_id"),
+        "filename": claim.get("filename") or "Uploaded Bill",
+        "ts": claim.get("ts"),
+        "status": normalize_bill_status(claim),
+        "reviewer_remark": claim.get("reviewer_remark") or "",
+        "decided_at": claim.get("decided_at"),
+        "trip_id": claim.get("trip_id"),
+        "city": ext.get("city") or "",
+        "note": claim.get("note") or "",
+    }

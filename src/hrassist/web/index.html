@@ -108,7 +108,7 @@
           </button>
           <button type="button" class="portal-tab admin-tab" data-role="admin" role="tab" aria-selected="false" tabindex="-1">
             <span class="portal-tab-title">Admin Console</span>
-            <span class="portal-tab-sub">Policies · Forensics · Compliance</span>
+            <span class="portal-tab-sub">Policies · Bills · Compliance</span>
           </button>
         </div>
 
@@ -184,6 +184,7 @@
             </svg>
             <span id="googleSignInLabel">Continue with Google</span>
           </a>
+          <p class="muted hidden" id="googleAdminHint" style="font-size:0.75rem; text-align:center; margin-top:8px"></p>
         </div>
 
         <div class="auth-demo-bar hidden" id="authDemoBar">
@@ -425,7 +426,7 @@
           <div class="nav-group-label">Operations &amp; Claims</div>
           <button type="button" class="sub-tab" data-subtab="validate" role="tab" aria-selected="false" tabindex="-1">
             <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg>
-            <span>Claim Audit &amp; Payout</span>
+            <span>Submitted Bills</span>
           </button>
           <button type="button" class="sub-tab" data-subtab="approvals" role="tab" aria-selected="false" tabindex="-1">
             <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
@@ -466,84 +467,44 @@
           </div>
         </div>
 
-        <!-- SUB-TAB: REIMBURSEMENT VALIDATION & TRIP BUNDLES -->
+        <!-- SUB-TAB: SUBMITTED BILLS & HR MANUAL REVIEW -->
         <div class="subview" id="subview-validate">
-          <div class="validate-grid">
-            <section class="panel-card">
-              <h2>Reimbursement Claim Audit &amp; Approval</h2>
-              <p class="muted" style="margin-bottom:14px">Upload a receipt to run authenticity checks and compute the policy payout.</p>
-
-              <form id="billValidateForm" class="stack-form">
-                <label class="dropzone" id="billDropzone">
-                  <input type="file" id="billFileInput" accept=".pdf,.png,.jpg,.jpeg,.webp,.txt" hidden />
-                  <div class="dropzone-title" id="billDropzoneTitle">Drop a bill/receipt here or click to browse</div>
-                  <div class="dropzone-sub">PDF invoices, images (PNG/JPG/WEBP), or text receipts</div>
-                </label>
-
-                <div class="form-row form-row-3">
-                  <label class="field">
-                    <span>Employee Account (Admin Grade)</span>
-                    <select id="billEmployeeSelect">
-                      <option value="">My Account Grade</option>
-                    </select>
-                  </label>
-                  <label class="field">
-                    <span>City</span>
-                    <input type="text" id="billCityInput" value="Mumbai" placeholder="e.g. Mumbai, Pune, Bengaluru" />
-                  </label>
-                  <label class="field">
-                    <span>Category</span>
-                    <select id="billCategorySelect">
-                      <option value="auto" selected>Auto-Detect</option>
-                      <option value="hotel">Hotel Stay</option>
-                      <option value="meals">Daily Meals</option>
-                      <option value="conveyance">Local Conveyance</option>
-                      <option value="air">Air Travel</option>
-                      <option value="broadband">Broadband / WFH</option>
-                    </select>
-                  </label>
-                </div>
-
-                <div class="form-row">
-                  <label class="field">
-                    <span>Nights / Days (optional)</span>
-                    <input type="number" id="billNightsInput" min="1" max="60" placeholder="Auto from bill" />
-                  </label>
-                  <label class="field">
-                    <span>Days Since Trip (deadline check)</span>
-                    <input type="number" id="billDaysSinceInput" min="0" max="365" placeholder="Auto from bill date" />
-                  </label>
-                </div>
-
-                <button type="submit" class="btn-send full-width" id="billValidateBtn">Evaluate Reimbursement Approval</button>
-              </form>
-
-              <div class="sample-section">
-                <div class="card-label" style="margin-bottom:8px">Preview With Forensic Samples (Not Saved as Real Claims)</div>
-                <div class="sample-bill-row" id="sampleBillsWrap">
-                  <button type="button" class="quick-chip sample-bill-btn" data-sample="genuine_hotel">Sample Hotel Bill (Over-Cap + Minibar)</button>
-                  <button type="button" class="quick-chip sample-bill-btn" data-sample="genuine_meal">Sample Meal Bill (Alcohol + Tip)</button>
-                  <button type="button" class="quick-chip sample-bill-btn" data-sample="ingenuine_forged">Sample Tampered Bill</button>
-                </div>
-              </div>
-            </section>
-
-            <section class="panel-card" id="billResultCard">
-              <div id="billResultEmpty" class="validate-empty">
-                <div class="validate-empty-title">Awaiting Bill Inspection</div>
-                <p class="muted">Upload a receipt, pick a sample, or click <strong>Inspect</strong> below.</p>
-              </div>
-              <div id="billResultContent" class="hidden"></div>
-            </section>
+          <div class="kpi-strip kpi-strip-4">
+            <div class="kpi-card">
+              <div class="kpi-label">Submitted Bills</div>
+              <div class="kpi-val" id="billsKpiTotal">0</div>
+              <div class="kpi-sub">Uploaded by employees</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">Pending Review</div>
+              <div class="kpi-val" id="billsKpiPending">0</div>
+              <div class="kpi-sub">Awaiting HR decision</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">Approved</div>
+              <div class="kpi-val pass-tag" id="billsKpiApproved">0</div>
+              <div class="kpi-sub">Approved by HR</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">Rejected</div>
+              <div class="kpi-val fail-tag" id="billsKpiRejected">0</div>
+              <div class="kpi-sub">Rejected by HR</div>
+            </div>
           </div>
 
           <section class="panel-card">
             <div class="section-head">
               <div>
-                <h2>Employee Bill Spaces &amp; Claim Audit</h2>
-                <p class="muted">Employee uploads grouped by account for HR review.</p>
+                <h2>Employee Bill Spaces — Submitted Bills</h2>
+                <p class="muted">Inspect uploaded employee bills directly and approve or reject each submission.</p>
               </div>
               <div class="btn-row" style="flex-wrap:wrap; align-items:center">
+                <div class="mode-pills" id="billStatusFilterPills">
+                  <button type="button" class="mode-pill active" data-bstatus="ALL">All</button>
+                  <button type="button" class="mode-pill" data-bstatus="PENDING">Pending</button>
+                  <button type="button" class="mode-pill" data-bstatus="APPROVED">Approved</button>
+                  <button type="button" class="mode-pill" data-bstatus="REJECTED">Rejected</button>
+                </div>
                 <select id="adminBillsEmployeeFilter" aria-label="Filter by employee space" style="width:auto; min-width:190px; max-width:250px">
                   <option value="ALL">All Employee Spaces</option>
                 </select>
@@ -552,7 +513,7 @@
                 <button type="button" class="mini-danger-btn" id="clearBillsQueueBtn">Clear All</button>
               </div>
             </div>
-            <div id="validatedBillsTable"><p class="muted">No employee bills uploaded yet.</p></div>
+            <div id="validatedBillsTable"><p class="muted">No employee bills submitted yet.</p></div>
           </section>
 
           <section class="panel-card">
@@ -911,6 +872,23 @@
         <button type="button" class="btn-ghost" id="closeClauseModalBtn">Close</button>
       </div>
       <div class="modal-body" id="clauseModalBody">Loading verbatim policy text...</div>
+    </div>
+  </div>
+
+  <!-- FULL-SIZE SUBMITTED BILL VIEWER MODAL (HR ADMIN) -->
+  <div class="modal-backdrop hidden" id="billImageModal" role="dialog" aria-modal="true" aria-labelledby="billImageModalTitle">
+    <div class="modal-card bill-modal-card">
+      <div class="modal-head">
+        <div>
+          <div class="modal-eyebrow" id="billImageModalMeta">Submitted Bill</div>
+          <h3 id="billImageModalTitle">Bill Preview</h3>
+        </div>
+        <div class="btn-row" style="align-items:center">
+          <a class="btn-ghost" id="billImageModalOpenLink" href="#" target="_blank" rel="noopener">Open Original</a>
+          <button type="button" class="btn-ghost" id="closeBillImageModalBtn">Close</button>
+        </div>
+      </div>
+      <div class="bill-modal-body" id="billImageModalBody"></div>
     </div>
   </div>
 

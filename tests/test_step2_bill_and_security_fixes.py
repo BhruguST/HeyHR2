@@ -56,66 +56,82 @@ def _valid_mh_gstin() -> str:
 
 
 def test_rejected_bill_does_not_block_corrected_retry():
-    emp = _login_user("retry1@company.com", "Strong#1234", "Retry User")
+    """Unit test of bill_validator duplicate fingerprint policy (rejected bills don't block retries)."""
+    ws = workspace_store.get_workspace_store()
+    rr = cloud_app.rt.reimb_rules.rules
     gst = _valid_mh_gstin()
     inv_date = (date.today() - timedelta(days=3)).strftime("%d-%m-%Y")
 
-    # 1. Rejected bill (math mismatch -> INGENUINE) with Invoice No RETRY-100
     bad_bill = (
         f"TAJ MUMBAI\nGSTIN: {gst}\nInvoice No: RETRY-100\nInvoice Date: {inv_date}\n"
         "Room Tariff (1 Night) : Rs 3,000.00\nGST @ 12% : Rs 360.00\nGrand Total : Rs 9,999.00\n"
     ).encode("utf-8")
-    r_bad = emp.post(
-        "/reimbursements/validate",
-        files={"file": ("bad_bill.txt", bad_bill, "text/plain")},
-        data={"city": "Mumbai", "category": "hotel", "nights": "1"},
+    d_bad = bill_validator.validate_reimbursement_bill(
+        filename="bad_bill.txt",
+        raw_bytes=bad_bill,
+        reimb_rules=rr,
+        grade="L1",
+        city="Mumbai",
+        category_override="hotel",
+        nights_override=1,
+        duplicate_checker=lambda bh, ik, fn: ws.is_duplicate_bill(bh, ik),
+        duplicate_recorder=lambda bh, ik, fn: ws.record_bill_fingerprint(bh, ik, fn, user_id="u1"),
     )
-    assert r_bad.status_code == 200
-    assert r_bad.json()["verdict"] == "INGENUINE"
+    assert d_bad["verdict"] == "INGENUINE"
 
-    # 2. Corrected retry with the SAME Invoice No RETRY-100 MUST NOT be blocked as duplicate!
     good_bill = (
         f"TAJ MUMBAI\nGSTIN: {gst}\nInvoice No: RETRY-100\nInvoice Date: {inv_date}\n"
         "Room Tariff (1 Night) : Rs 3,000.00\nGST @ 12% : Rs 360.00\nGrand Total : Rs 3,360.00\n"
     ).encode("utf-8")
-    r_good = emp.post(
-        "/reimbursements/validate",
-        files={"file": ("good_bill.txt", good_bill, "text/plain")},
-        data={"city": "Mumbai", "category": "hotel", "nights": "1"},
+    d_good = bill_validator.validate_reimbursement_bill(
+        filename="good_bill.txt",
+        raw_bytes=good_bill,
+        reimb_rules=rr,
+        grade="L1",
+        city="Mumbai",
+        category_override="hotel",
+        nights_override=1,
+        duplicate_checker=lambda bh, ik, fn: ws.is_duplicate_bill(bh, ik),
+        duplicate_recorder=lambda bh, ik, fn: ws.record_bill_fingerprint(bh, ik, fn, user_id="u1"),
     )
-    assert r_good.status_code == 200
-    d_good = r_good.json()
     assert d_good["verdict"] == bill_validator.VERDICT_PRELIMINARY, d_good["forensic_checks"]
     assert d_good["calculation"]["reimbursable_amount_inr"] == 3360.0
 
-    # 3. Submitting that SAME passing bill a second time MUST now be flagged as duplicate!
-    r_dup = emp.post(
-        "/reimbursements/validate",
-        files={"file": ("good_bill_again.txt", good_bill, "text/plain")},
-        data={"city": "Mumbai", "category": "hotel", "nights": "1"},
+    d_dup = bill_validator.validate_reimbursement_bill(
+        filename="good_bill_again.txt",
+        raw_bytes=good_bill,
+        reimb_rules=rr,
+        grade="L1",
+        city="Mumbai",
+        category_override="hotel",
+        nights_override=1,
+        duplicate_checker=lambda bh, ik, fn: ws.is_duplicate_bill(bh, ik),
+        duplicate_recorder=lambda bh, ik, fn: ws.record_bill_fingerprint(bh, ik, fn, user_id="u1"),
     )
-    assert r_dup.status_code == 200
-    assert r_dup.json()["verdict"] == "INGENUINE"
-    assert any(c["name"] == "Duplicate Submission Check" and c["status"] == "FAIL" for c in r_dup.json()["forensic_checks"])
+    assert d_dup["verdict"] == "INGENUINE"
+    assert any(c["name"] == "Duplicate Submission Check" and c["status"] == "FAIL" for c in d_dup["forensic_checks"])
 
 
 def test_days_elapsed_comes_from_invoice_date_not_client_days_since_trip():
-    emp = _login_user("dates1@company.com", "Strong#1234", "Date Check")
+    """Unit test of bill_validator invoice-date derivation."""
+    rr = cloud_app.rt.reimb_rules.rules
     gst = _valid_mh_gstin()
     old_date = (date.today() - timedelta(days=75)).strftime("%d-%m-%Y")
 
-    # Bill dated 75 days ago (>60d forfeited!), even though client tries to spoof days_since_trip=3!
     old_bill = (
         f"TAJ MUMBAI\nGSTIN: {gst}\nInvoice No: OLD-75\nInvoice Date: {old_date}\n"
         "Room Tariff (1 Night) : Rs 2,500.00\nGST @ 12% : Rs 300.00\nGrand Total : Rs 2,800.00\n"
     ).encode("utf-8")
-    r = emp.post(
-        "/reimbursements/validate",
-        files={"file": ("old_bill.txt", old_bill, "text/plain")},
-        data={"city": "Mumbai", "category": "hotel", "nights": "1", "days_since_trip": "3"},
+    d = bill_validator.validate_reimbursement_bill(
+        filename="old_bill.txt",
+        raw_bytes=old_bill,
+        reimb_rules=rr,
+        grade="L1",
+        city="Mumbai",
+        category_override="hotel",
+        nights_override=1,
+        days_since_trip=3,
     )
-    assert r.status_code == 200
-    d = r.json()
     assert d["extracted"]["days_since_trip"] >= 74
     assert d["reimbursement_verdict"] == "NOT REIMBURSABLE"
     assert d["calculation"]["reimbursable_amount_inr"] == 0.0

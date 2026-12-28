@@ -17,33 +17,26 @@ def export_claims_csv(claims: list[dict[str, Any]]) -> str:
     buf = io.StringIO()
     writer = csv.writer(buf)
     writer.writerow([
-        "Validation ID", "Timestamp", "Employee", "Email", "Grade", "Vendor",
-        "Invoice No", "GSTIN", "City", "Category", "Authenticity Verdict",
-        "Authenticity Score", "Payout Verdict", "Claimed (INR)", "Deductions (INR)",
-        "Reimbursable (INR)", "Employee Borne (INR)", "Approval Required", "Trip Bundle ID",
+        "Bill ID", "Submitted At", "Employee", "Email", "Grade", "Filename",
+        "City", "Employee Note", "HR Review Status", "Reviewer Remark",
+        "Decided By", "Decided At", "Trip Bundle ID",
     ])
     for c in claims:
         ext = c.get("extracted") or {}
-        calc = c.get("calculation") or {}
+        st = str(c.get("review_status") or c.get("status") or c.get("verdict") or "PENDING").upper()
         writer.writerow([
             c.get("validation_id", ""),
             c.get("ts", ""),
             c.get("user_name", ""),
             c.get("user_email", ""),
             ext.get("grade", ""),
-            ext.get("vendor_name", ""),
-            ext.get("invoice_number", ""),
-            ext.get("gstin", ""),
+            c.get("filename", ""),
             ext.get("city", ""),
-            ext.get("category", ""),
-            c.get("verdict", ""),
-            c.get("authenticity_score", 0),
-            c.get("reimbursement_verdict", ""),
-            calc.get("claimed_total_inr", 0.0),
-            calc.get("ineligible_deductions_inr", 0.0),
-            calc.get("reimbursable_amount_inr", 0.0),
-            calc.get("employee_borne_inr", 0.0),
-            "YES" if c.get("requires_approval") else "NO",
+            c.get("note", ""),
+            st,
+            c.get("reviewer_remark", ""),
+            c.get("decided_by", ""),
+            c.get("decided_at", ""),
             c.get("trip_id", ""),
         ])
     return buf.getvalue()
@@ -109,22 +102,23 @@ def export_audit_pack_html(
     users_summary: dict[str, Any],
 ) -> str:
     gen_ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    tot_claimed = sum(float((c.get("calculation") or {}).get("claimed_total_inr") or 0) for c in claims)
-    tot_reimb = sum(float((c.get("calculation") or {}).get("reimbursable_amount_inr") or 0) for c in claims)
-    tot_blocked = sum(1 for c in claims if c.get("verdict") == "INGENUINE")
+    tot_approved = sum(1 for c in claims if str(c.get("review_status") or c.get("status") or c.get("verdict") or "").upper() == "APPROVED")
+    tot_rejected = sum(1 for c in claims if str(c.get("review_status") or c.get("status") or c.get("verdict") or "").upper() == "REJECTED")
+    tot_pending_bills = len(claims) - tot_approved - tot_rejected
     pending_apr = sum(1 for a in approvals if a.get("status") == "PENDING")
+    comp_pct_raw = compliance_matrix.get("overall_compliance_pct")
+    comp_pct_display = f"{float(comp_pct_raw):.1f}%" if comp_pct_raw is not None else "N/A"
 
     esc = html.escape
     claim_rows = "".join(
         f"<tr><td>{esc(str(c.get('validation_id','')))}</td>"
         f"<td>{esc(str(c.get('user_name','—')))}</td>"
-        f"<td>{esc(str((c.get('extracted') or {}).get('vendor_name','—')))}</td>"
-        f"<td><strong>{esc(str(c.get('verdict','')))}</strong> ({int(c.get('authenticity_score') or 0)}/100)</td>"
-        f"<td>{esc(str(c.get('reimbursement_verdict','')))}</td>"
-        f"<td style='text-align:right'>&#8377;{float((c.get('calculation') or {}).get('claimed_total_inr') or 0):,.2f}</td>"
-        f"<td style='text-align:right'><strong>&#8377;{float((c.get('calculation') or {}).get('reimbursable_amount_inr') or 0):,.2f}</strong></td></tr>"
+        f"<td>{esc(str(c.get('filename','—')))}</td>"
+        f"<td>{esc(str((c.get('extracted') or {}).get('city','—')))}</td>"
+        f"<td><strong>{esc(str(c.get('review_status') or c.get('status') or c.get('verdict') or 'PENDING').upper())}</strong></td>"
+        f"<td>{esc(str(c.get('reviewer_remark') or c.get('note') or '—'))}</td></tr>"
         for c in claims[:40]
-    ) or "<tr><td colspan='7' style='color:#6b7280'>No claims recorded yet.</td></tr>"
+    ) or "<tr><td colspan='6' style='color:#6b7280'>No submitted bills recorded yet.</td></tr>"
 
     apr_rows = "".join(
         f"<tr><td>{esc(str(a.get('ticket_id','')))}</td>"
@@ -183,13 +177,13 @@ def export_audit_pack_html(
     </div>
   </div>
   <div class="kpis">
-    <div class="kpi"><div class="kpi-l">Total Claimed</div><div class="kpi-v">&#8377;{tot_claimed:,.2f}</div></div>
-    <div class="kpi"><div class="kpi-l">Approved Payout</div><div class="kpi-v">&#8377;{tot_reimb:,.2f}</div></div>
-    <div class="kpi"><div class="kpi-l">Ingenuine Blocked</div><div class="kpi-v">{tot_blocked}</div></div>
-    <div class="kpi"><div class="kpi-l">Policy Compliance</div><div class="kpi-v">{float(compliance_matrix.get('overall_compliance_pct') or 100.0):.1f}%</div></div>
+    <div class="kpi"><div class="kpi-l">Submitted Bills</div><div class="kpi-v">{len(claims)} ({tot_pending_bills} pending)</div></div>
+    <div class="kpi"><div class="kpi-l">Bills Approved</div><div class="kpi-v">{tot_approved}</div></div>
+    <div class="kpi"><div class="kpi-l">Bills Rejected</div><div class="kpi-v">{tot_rejected}</div></div>
+    <div class="kpi"><div class="kpi-l">Policy Compliance</div><div class="kpi-v">{comp_pct_display}</div></div>
   </div>
-  <h2>1. Claim Audit &amp; Payout Ledger ({len(claims)} Records)</h2>
-  <table><thead><tr><th>ID</th><th>Employee</th><th>Merchant</th><th>Forensics</th><th>Verdict</th><th style="text-align:right">Claimed</th><th style="text-align:right">Payout</th></tr></thead><tbody>{claim_rows}</tbody></table>
+  <h2>1. Submitted Bills &amp; HR Review Ledger ({len(claims)} Records)</h2>
+  <table><thead><tr><th>Bill ID</th><th>Employee</th><th>Filename</th><th>City</th><th>HR Status</th><th>Notes / Remark</th></tr></thead><tbody>{claim_rows}</tbody></table>
   <h2>2. Approvals &amp; Exception Queue ({len(approvals)} Total &middot; {pending_apr} Pending)</h2>
   <table><thead><tr><th>Ticket</th><th>Employee</th><th>Type</th><th>Clause</th><th>Status</th><th>Notes / Remark</th></tr></thead><tbody>{apr_rows}</tbody></table>
   <h2>3. Policy Change Read-Acknowledgment Matrix</h2>
