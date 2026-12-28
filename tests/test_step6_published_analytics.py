@@ -192,11 +192,14 @@ def test_real_published_runs_load_cleanly():
     assert cats["correction"]["passed"] == 4 and cats["correction"]["total"] == 4
     assert "notes" in h and "0 failovers" in h["notes"]
 
-    # Ensure Run Live Check UI button was removed and charts + employee bill filter exist
+    # Ensure Run Live Check UI button was removed and charts + live LLM brief + accuracy compare + employee bill filter exist
     html = (Path(__file__).resolve().parents[1] / "src" / "hrassist" / "web" / "index.html").read_text(encoding="utf-8")
     assert "runLiveCheckBtn" not in html
     assert "liveCheckWrap" not in html
     assert "analyticsChartsGrid" in html
+    assert "analyticsTestBrief" in html
+    assert "analyticsAccuracyCompare" in html
+    assert "Live LLM Test" in html
     assert "adminBillsEmployeeFilter" in html
     assert "Baseline 120b" not in html
 

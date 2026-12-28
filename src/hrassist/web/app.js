@@ -299,7 +299,7 @@ const ADMIN_SECTION_META = {
   compliance: ["Policy Compliance Matrix", "Employee read-acknowledgments for published policy updates."],
   validate: ["Submitted Bills & HR Approval", "View employee-uploaded bill images and approve or reject submissions."],
   approvals: ["Approvals & Escalations", "Decide policy exceptions and publish verified HR answers."],
-  analytics: ["Cost & Analytics", "Published held-out benchmarks, cost savings charts, and live production usage."],
+  analytics: ["Cost & Analytics", "Live LLM held-out benchmark (Baseline v1 vs. Optimized), cost savings, and production usage."],
   users: ["Users & Authentication Audit", "User directory, role isolation, and sign-in audit trail."],
 };
 
@@ -2829,6 +2829,108 @@ function _renderPublishedRunCard(run) {
     </div>`;
 }
 
+function _renderAnalyticsTestBrief(run) {
+  const el = $("analyticsTestBrief");
+  if (!el) return;
+  if (!run || !run.live) {
+    el.classList.add("hidden");
+    return;
+  }
+  const models = run.models || {};
+  const baseTag = _shortModelTag(models.large || "gemini-3-flash");
+  const smallTag = _shortModelTag(models.small || "gpt-oss-20b");
+  const guardTag = _shortModelTag(models.guardrail || smallTag);
+  const convs = Number(run.total_conversations || 0);
+  const turns = Number(run.total_turns || 0);
+  const splitLabel = String(run.split || "heldout").toLowerCase() === "heldout" ? "Blind Held-Out" : "Development";
+  const commit = run.git_commit || "—";
+  const baseId = run.baseline?.config_id || "baseline-v1";
+  const liveId = run.live?.config_id || "opt-hybrid-tier0";
+
+  el.classList.remove("hidden");
+  el.innerHTML = `
+    <div class="test-brief-head">
+      <span class="test-brief-title">About This Live LLM Benchmark</span>
+      <div class="test-brief-chips">
+        <span class="test-brief-chip">${convs} Conversations · ${turns} Turns</span>
+        <span class="test-brief-chip">${escapeHtml(splitLabel)}</span>
+        <span class="test-brief-chip">Commit ${escapeHtml(commit)}</span>
+      </div>
+    </div>
+    <p class="test-brief-desc">
+      Executed end-to-end against <strong>live LLM &amp; embedding APIs</strong> (not simulated or cached) on ${convs} unseen multi-turn HR conversations (${turns} turns covering calculations, follow-ups, corrections, Hinglish, exceptions, unanswerables, and safety). Compares <strong>Baseline v1</strong> (<code>${escapeHtml(baseId)}</code> · <code>${escapeHtml(baseTag)}</code> full RAG on every turn) directly against <strong>Optimized</strong> (<code>${escapeHtml(liveId)}</code> · deterministic Tier 0 rules + compact <code>${escapeHtml(smallTag)}</code> RAG) using the same live <code>${escapeHtml(guardTag)}</code> safety screen and deterministic grader.
+    </p>`;
+}
+
+function _renderAccuracyComparisonStrip(run) {
+  const el = $("analyticsAccuracyCompare");
+  if (!el) return;
+  const b = run?.baseline;
+  const l = run?.live;
+  if (!b || !l) {
+    el.classList.add("hidden");
+    return;
+  }
+  const models = run.models || {};
+  const baseTag = _shortModelTag(models.large || "large");
+  const smallTag = _shortModelTag(models.small || "small");
+  const items = [
+    { label: "Turn Accuracy", unit: "turns", bm: b.turn_accuracy, lm: l.turn_accuracy },
+    { label: "Follow-Up (Turn 2+)", unit: "turns", bm: b.followup_accuracy, lm: l.followup_accuracy },
+    { label: "Conversation Acc", unit: "convs", bm: b.conversation_accuracy, lm: l.conversation_accuracy },
+    { label: "Citation Hit Rate", unit: "cited", bm: b.citation_hit_rate, lm: l.citation_hit_rate },
+  ].filter((x) => x.bm?.rate !== null && x.bm?.rate !== undefined && x.lm?.rate !== null && x.lm?.rate !== undefined);
+
+  if (!items.length) {
+    el.classList.add("hidden");
+    return;
+  }
+
+  el.classList.remove("hidden");
+  el.innerHTML = `
+    <div class="acc-compare-head">
+      <span class="acc-compare-title">Accuracy Comparison · Baseline v1 vs. Optimized (Live LLM Test)</span>
+      <div class="analytics-chart-legend">
+        <span><i class="legend-swatch swatch-base"></i>Baseline v1 (${escapeHtml(baseTag)})</span>
+        <span><i class="legend-swatch swatch-live"></i>Optimized (${escapeHtml(smallTag)} + Tier 0)</span>
+      </div>
+    </div>
+    <div class="acc-compare-grid">
+      ${items
+        .map((it) => {
+          const bPct = Number(it.bm.rate) * 100;
+          const lPct = Number(it.lm.rate) * 100;
+          const delta = lPct - bPct;
+          const deltaCls = delta > 0.05 ? "is-pos" : delta < -0.05 ? "is-neg" : "is-flat";
+          const deltaTxt = `${delta >= 0 ? "+" : ""}${delta.toFixed(1)} pp`;
+          const bCnt = it.bm.total ? `${it.bm.passed}/${it.bm.total}` : "";
+          const lCnt = it.lm.total ? `${it.lm.passed}/${it.lm.total}` : "";
+          const footTxt = bCnt && lCnt ? `${bCnt} → ${lCnt} ${it.unit}` : "";
+          return `
+            <div class="acc-cmp-tile">
+              <div class="acc-cmp-tile-head">
+                <span class="acc-cmp-label">${escapeHtml(it.label)}</span>
+                <span class="acc-cmp-delta ${deltaCls}">${escapeHtml(deltaTxt)}</span>
+              </div>
+              <div class="acc-cmp-bars">
+                <div class="acc-bar-row">
+                  <span class="acc-bar-tag">Base</span>
+                  <div class="acc-bar-track"><div class="acc-bar-fill is-base" style="width:${Math.max(2, Math.min(100, bPct)).toFixed(1)}%"></div></div>
+                  <span class="acc-bar-val">${bPct.toFixed(1)}%</span>
+                </div>
+                <div class="acc-bar-row">
+                  <span class="acc-bar-tag is-opt">Opt</span>
+                  <div class="acc-bar-track"><div class="acc-bar-fill is-opt" style="width:${Math.max(2, Math.min(100, lPct)).toFixed(1)}%"></div></div>
+                  <span class="acc-bar-val is-opt">${lPct.toFixed(1)}%</span>
+                </div>
+              </div>
+              ${footTxt ? `<div class="acc-cmp-foot">${escapeHtml(footTxt)}</div>` : ""}
+            </div>`;
+        })
+        .join("")}
+    </div>`;
+}
+
 function _renderAnalyticsKpis(run) {
   const b = run?.baseline;
   const l = run?.live;
@@ -2836,20 +2938,32 @@ function _renderAnalyticsKpis(run) {
   const scale = run?.scale_projections || [];
   const scale200k = scale.find((s) => Number(s.monthly_queries) === 200000) || scale[scale.length - 1];
 
+  _renderAnalyticsTestBrief(run);
+  _renderAccuracyComparisonStrip(run);
+
   if ($("anKpiTurnAcc")) {
+    const br = b?.turn_accuracy?.rate;
     const lr = l?.turn_accuracy?.rate;
-    $("anKpiTurnAcc").textContent = lr !== null && lr !== undefined ? `${(Number(lr) * 100).toFixed(1)}%` : "not measured";
+    if (br !== null && br !== undefined && lr !== null && lr !== undefined) {
+      $("anKpiTurnAcc").innerHTML = `<span class="kpi-cmp-row"><span class="kpi-cmp-base" title="Baseline v1 turn accuracy">${(Number(br) * 100).toFixed(1)}%</span><span class="kpi-cmp-sep" aria-hidden="true">→</span><span class="kpi-cmp-opt" title="Optimized turn accuracy">${(Number(lr) * 100).toFixed(1)}%</span></span>`;
+    } else if (lr !== null && lr !== undefined) {
+      $("anKpiTurnAcc").textContent = `${(Number(lr) * 100).toFixed(1)}%`;
+    } else {
+      $("anKpiTurnAcc").textContent = "not measured";
+    }
   }
   if ($("anKpiTurnSub")) {
     const d = sav.turn_accuracy_delta_pp;
-    const convD = sav.conversation_accuracy_delta_pp;
-    const cnt = l?.turn_accuracy ? `${l.turn_accuracy.passed}/${l.turn_accuracy.total} turns` : "Held-out";
-    const turnDeltaStr = d !== null && d !== undefined ? ` (${Number(d) >= 0 ? "+" : ""}${Number(d).toFixed(1)} pp)` : "";
-    const convStr =
-      l?.conversation_accuracy?.rate !== null && l?.conversation_accuracy?.rate !== undefined
-        ? ` · Conv ${(Number(l.conversation_accuracy.rate) * 100).toFixed(1)}%${convD !== null && convD !== undefined ? ` (${Number(convD) >= 0 ? "+" : ""}${Number(convD).toFixed(1)} pp)` : ""}`
-        : "";
-    $("anKpiTurnSub").textContent = `${cnt}${turnDeltaStr}${convStr}`;
+    const bCnt = b?.turn_accuracy?.total ? `Base ${b.turn_accuracy.passed}/${b.turn_accuracy.total}` : "";
+    const lCnt = l?.turn_accuracy?.total ? `Opt ${l.turn_accuracy.passed}/${l.turn_accuracy.total}` : "Held-out";
+    const pairTxt = bCnt ? `${bCnt} → ${lCnt}` : lCnt;
+    if (d !== null && d !== undefined) {
+      const cls = Number(d) >= 0 ? "kpi-delta-pos" : "kpi-delta-neg";
+      const sign = Number(d) >= 0 ? "+" : "";
+      $("anKpiTurnSub").innerHTML = `${escapeHtml(pairTxt)} · <span class="${cls}">${sign}${Number(d).toFixed(1)} pp</span>`;
+    } else {
+      $("anKpiTurnSub").textContent = pairTxt;
+    }
   }
   if ($("anKpiDirectSav")) {
     $("anKpiDirectSav").textContent =
@@ -2881,8 +2995,14 @@ function _renderAnalyticsKpis(run) {
   }
   if ($("anKpiCpcSub")) {
     const cs = sav.cost_per_correct_conv_savings_pct;
-    $("anKpiCpcSub").textContent =
-      cs !== null && cs !== undefined ? `${Number(cs).toFixed(1)}% lower than baseline` : "All-in per correct conversation";
+    const bCpc = b?.cost_per_correct_conv_inr;
+    if (bCpc !== null && bCpc !== undefined && cs !== null && cs !== undefined) {
+      $("anKpiCpcSub").textContent = `Base ${fmtInr(bCpc, 4)} · ${Number(cs).toFixed(1)}% lower`;
+    } else if (cs !== null && cs !== undefined) {
+      $("anKpiCpcSub").textContent = `${Number(cs).toFixed(1)}% lower than baseline`;
+    } else {
+      $("anKpiCpcSub").textContent = "All-in per correct conversation";
+    }
   }
 }
 

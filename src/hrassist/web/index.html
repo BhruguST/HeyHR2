@@ -751,19 +751,21 @@
             <section class="panel-card">
               <div class="section-head">
                 <div>
-                  <h2>Published Evaluation &amp; Cost Savings</h2>
-                  <p class="muted">Metrics and charts loaded directly from <code>reports/published/heldout/</code>.</p>
+                  <h2>Published Evaluation &amp; Cost Savings <span class="live-eval-pill"><span class="live-eval-dot" aria-hidden="true"></span>Live LLM Test</span></h2>
+                  <p class="muted">Live provider-billed held-out benchmark from <code>reports/published/heldout/</code> comparing Baseline v1 vs. Optimized.</p>
                 </div>
                 <div class="btn-row" style="flex-wrap:wrap">
                   <button type="button" class="btn-ghost" id="refreshAnalyticsBtn">Refresh</button>
                 </div>
               </div>
+              <div class="analytics-test-brief hidden" id="analyticsTestBrief"></div>
             <div class="kpi-strip kpi-strip-4" id="analyticsKpiStrip" style="margin-bottom:14px">
-              <div class="panel-card kpi-card"><div class="card-label">Live Turn Accuracy</div><div class="kpi-val" id="anKpiTurnAcc">not measured</div><div class="kpi-sub" id="anKpiTurnSub">Held-out benchmark</div></div>
-              <div class="panel-card kpi-card"><div class="card-label">Direct API Savings</div><div class="kpi-val pass-tag" id="anKpiDirectSav">not measured</div><div class="kpi-sub" id="anKpiDirectSub">vs. Baseline</div></div>
+              <div class="panel-card kpi-card"><div class="card-label">Turn Accuracy (Base v1 → Opt)</div><div class="kpi-val" id="anKpiTurnAcc">not measured</div><div class="kpi-sub" id="anKpiTurnSub">Held-out live LLM benchmark</div></div>
+              <div class="panel-card kpi-card"><div class="card-label">Direct API Savings</div><div class="kpi-val pass-tag" id="anKpiDirectSav">not measured</div><div class="kpi-sub" id="anKpiDirectSub">vs. Baseline v1</div></div>
               <div class="panel-card kpi-card"><div class="card-label">All-In Savings (200k/mo)</div><div class="kpi-val pass-tag" id="anKpiAllInSav">not measured</div><div class="kpi-sub" id="anKpiAllInSub">Incl. fixed server</div></div>
               <div class="panel-card kpi-card"><div class="card-label">Cost / Correct Conv</div><div class="kpi-val" id="anKpiCpc">not measured</div><div class="kpi-sub" id="anKpiCpcSub">All-in efficiency</div></div>
             </div>
+            <div class="acc-compare-card hidden" id="analyticsAccuracyCompare"></div>
             <div class="meta-strip" id="analyticsAssumptions"></div>
           </section>
 
@@ -771,7 +773,7 @@
             <div class="section-head">
               <div>
                 <h2>Benchmark Visuals &amp; Cost Savings Curves</h2>
-                <p class="muted" id="analyticsChartsSubtitle">Generated dynamically from the published held-out run — zero hardcoded figures.</p>
+                <p class="muted" id="analyticsChartsSubtitle">Generated dynamically from the published live LLM held-out run — zero hardcoded figures.</p>
               </div>
             </div>
             <div class="analytics-charts-grid" id="analyticsChartsGrid"><p class="muted">Loading charts...</p></div>
@@ -780,8 +782,8 @@
           <section class="panel-card">
             <div class="section-head">
               <div>
-                <h2>Held-Out Evaluation <span class="check-pill check-PASS" style="margin-left:6px">Held-Out</span></h2>
-                <p class="muted">Frozen-commit held-out run from <code>reports/published/heldout/</code>.</p>
+                <h2>Held-Out Live LLM Evaluation <span class="check-pill check-PASS" style="margin-left:6px">Held-Out · Live LLM</span></h2>
+                <p class="muted">Full Baseline v1 vs. Optimized metric table and monthly scaling from <code>reports/published/heldout/</code>.</p>
               </div>
             </div>
             <div id="heldoutRunsWrap"><p class="muted">Loading held-out runs...</p></div>
