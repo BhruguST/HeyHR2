@@ -27,8 +27,14 @@ def run_bill_check(
     content_type: str = "",
     other_claims: list[dict[str, Any]] | None = None,
     cfg: dict[str, Any] | None = None,
+    use_ai_assist: bool = False,
 ) -> dict[str, Any]:
-    """Run all 6 deterministic checks on a submitted bill (NO AI, zero LLM calls)."""
+    """Run all 6 deterministic checks on a submitted bill.
+
+    Default (`use_ai_assist=False`) is 100% NO AI (`ai_cost_inr: 0.0`).
+    When HR explicitly enables `use_ai_assist=True`, Vision AI ONLY extracts fields;
+    the exact same 6 deterministic checks still judge the bill.
+    """
     t0 = time.perf_counter()
     conf = cfg if cfg is not None else load_config()
     budget = float(conf.get("ocr", {}).get("time_budget_seconds", 40.0))
@@ -42,6 +48,37 @@ def run_bill_check(
         deadline_monotonic=deadline,
     )
     fields = extract_structured_fields(eb)
+    ai_info: dict[str, Any] = {
+        "used": False,
+        "model": None,
+        "in_tokens": 0,
+        "out_tokens": 0,
+        "cost_inr": 0.0,
+        "latency_ms": 0.0,
+    }
+    mode = "no_ai_deterministic"
+    if use_ai_assist and eb.file_kind in ("image", "pdf"):
+        from .ai_assist import extract_fields_with_vision
+        ai_res = extract_fields_with_vision(
+            raw_bytes,
+            eb.file_kind,
+            max_dim=int(conf.get("ocr", {}).get("max_image_dim_px", 1800)),
+        )
+        ai_info["model"] = ai_res.get("model")
+        ai_info["in_tokens"] = int(ai_res.get("in_tokens") or 0)
+        ai_info["out_tokens"] = int(ai_res.get("out_tokens") or 0)
+        ai_info["cost_inr"] = float(ai_res.get("cost_inr") or 0.0)
+        ai_info["latency_ms"] = float(ai_res.get("latency_ms") or 0.0)
+        if ai_res.get("ok") and isinstance(ai_res.get("fields"), dict):
+            fields = ai_res["fields"]
+            eb.low_ocr_confidence = False
+            eb.used_ocr = False
+            eb.looks_like_bill = bool(fields.get("grand_total") is not None or fields.get("invoice_number") or fields.get("vendor_name"))
+            ai_info["used"] = True
+            mode = "ai_assist_extract_deterministic_checks"
+            eb.extraction_notes.append(f"Fields extracted via optional AI Assist ({ai_info['model']}); all 6 checks run deterministically.")
+        else:
+            eb.extraction_notes.append(f"AI Assist fallback to local OCR: {ai_res.get('error') or 'unavailable'}")
 
     cap_triggers: list[dict[str, Any]] = []
     checks = [
@@ -65,8 +102,9 @@ def run_bill_check(
         "validation_id": validation_id,
         "checked_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "config_version": str(conf.get("version", "1.0")),
-        "mode": "no_ai_deterministic",
-        "ai_cost_inr": 0.0,
+        "mode": mode,
+        "ai_cost_inr": round(float(ai_info["cost_inr"]), 6),
+        "ai_assist": ai_info,
         **scored,
         "extracted": {
             "vendor_name": fields.get("vendor_name"),

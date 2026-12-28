@@ -3713,16 +3713,17 @@ async function openBillFullPreview(bill) {
   openAccessibleModal(modal, $("closeBillImageModalBtn"));
 }
 
-async function checkSubmittedBill(validationId, btnEl) {
+async function checkSubmittedBill(validationId, btnEl, useAiAssist = false) {
   if (!validationId) return;
-  const origText = btnEl ? btnEl.textContent : "Check bill";
+  const origText = btnEl ? btnEl.textContent : (useAiAssist ? "AI Assist" : "Check bill");
   if (btnEl) {
     btnEl.disabled = true;
-    btnEl.textContent = "Checking...";
+    btnEl.textContent = useAiAssist ? "AI reading..." : "Checking...";
   }
   setEmblemBusy(true);
   try {
-    const r = await fetch(`/admin/reimbursements/validations/${encodeURIComponent(validationId)}/check`, {
+    const qs = useAiAssist ? "?ai_assist=true" : "";
+    const r = await fetch(`/admin/reimbursements/validations/${encodeURIComponent(validationId)}/check${qs}`, {
       method: "POST",
     });
     let d = null;
@@ -3785,7 +3786,11 @@ function renderBillCheckPanel(bc) {
     bc.meta && Array.isArray(bc.meta.notes) && bc.meta.notes.length
       ? `<div class="cell-sub" style="margin-top:4px">${bc.meta.notes.map((n) => escapeHtml(n)).join(" · ")}</div>`
       : "";
-  const ptsLine = `${bc.earned_points ?? 0} / ${bc.checkable_points ?? 0} pts checkable · No AI`;
+  const modeLabel =
+    bc.mode === "ai_assist_extract_deterministic_checks"
+      ? `AI Assist (${Number(bc.ai_cost_inr || 0).toFixed(4)} INR)`
+      : "No AI";
+  const ptsLine = `${bc.earned_points ?? 0} / ${bc.checkable_points ?? 0} pts checkable · ${modeLabel}`;
   return `
     <div class="bill-check-panel" style="margin-top:8px;padding:10px;border-radius:8px;border:1px solid rgba(128,128,128,0.25);background:rgba(128,128,128,0.04)">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
@@ -3941,6 +3946,7 @@ function renderEmployeeBillSpaces() {
                 />
                 <div class="bill-decision-actions">
                   ${fileUrl ? `<button type="button" class="btn-ghost btn-bill-check" data-vid="${escapeHtml(b.validation_id || "")}">${b.bill_check ? "Re-check bill" : "Check bill"}</button>` : ""}
+                  ${fileUrl ? `<button type="button" class="btn-ghost btn-bill-check-ai" data-vid="${escapeHtml(b.validation_id || "")}" title="Optional: Vision AI extracts fields only (~₹0.15); deterministic checks still judge.">AI Assist (~₹0.15)</button>` : ""}
                   <button type="button" class="btn-bill-approve" data-vid="${escapeHtml(b.validation_id || "")}" ${st === "APPROVED" ? "aria-pressed=\"true\"" : ""}>${st === "APPROVED" ? "Approved" : "Approve"}</button>
                   <button type="button" class="btn-bill-reject" data-vid="${escapeHtml(b.validation_id || "")}" ${st === "REJECTED" ? "aria-pressed=\"true\"" : ""}>${st === "REJECTED" ? "Rejected" : "Reject"}</button>
                 </div>
@@ -3983,7 +3989,13 @@ function renderEmployeeBillSpaces() {
 
   wrap.querySelectorAll(".btn-bill-check").forEach((btn) => {
     btn.addEventListener("click", () => {
-      checkSubmittedBill(btn.dataset.vid, btn);
+      checkSubmittedBill(btn.dataset.vid, btn, false);
+    });
+  });
+
+  wrap.querySelectorAll(".btn-bill-check-ai").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      checkSubmittedBill(btn.dataset.vid, btn, true);
     });
   });
 

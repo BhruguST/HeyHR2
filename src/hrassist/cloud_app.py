@@ -4713,8 +4713,11 @@ def admin_list_bill_validations(status: str | None = None):
 
 
 @app.post("/admin/reimbursements/validations/{validation_id}/check")
-def admin_check_bill(validation_id: str, request: Request):
-    """Admin-only deterministic (NO AI) bill check. Results stored in separate `heyhr_bill_checks` table."""
+def admin_check_bill(validation_id: str, request: Request, ai_assist: bool = False):
+    """Admin-only deterministic bill check (`ai_assist=false` default = NO AI, ₹0.00).
+    When `ai_assist=true`, Vision AI extracts fields only; deterministic checks still judge.
+    Results stored in separate `heyhr_bill_checks` table.
+    """
     admin_user = auth.require_admin(request)
     ws = workspace_store.get_workspace_store()
     frec = ws.get_claim_file(validation_id)
@@ -4728,6 +4731,7 @@ def admin_check_bill(validation_id: str, request: Request):
         filename=str(frec.get("filename") or "bill"),
         content_type=str(frec.get("content_type") or ""),
         other_claims=others,
+        use_ai_assist=bool(ai_assist),
     )
     saved = ws.save_bill_check(
         validation_id,
