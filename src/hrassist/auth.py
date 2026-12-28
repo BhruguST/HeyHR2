@@ -911,7 +911,8 @@ def register_auth_middleware_and_routes(app, *, get_active_policies_fn):
 
     def _apply_security_headers(resp: Response, path: str, request: Request) -> Response:
         resp.headers.setdefault("X-Content-Type-Options", "nosniff")
-        resp.headers.setdefault("X-Frame-Options", "DENY")
+        is_bill_file = path.startswith("/admin/reimbursements/validations/") and path.endswith("/file")
+        resp.headers.setdefault("X-Frame-Options", "SAMEORIGIN" if is_bill_file else "DENY")
         resp.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
         resp.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
         if _is_https_request(request):
