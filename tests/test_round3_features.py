@@ -505,9 +505,23 @@ def test_approvals_queue_admin_decision_n8n_callback_and_escalation_cache():
     assert "4,500" in hit["answer"]
     assert hit["variable_cost_inr"] == 0.0
 
-    # Clean-slate n8n status reports NW1-NW3 + recent webhook log
+    # Clean-slate n8n status reports NW1-NW4 + recent webhook log
     n8n_st = client.get("/admin/n8n/status").json()
-    assert [w["id"] for w in n8n_st["workflows"]] == ["NW1", "NW2", "NW3"]
+    assert [w["id"] for w in n8n_st["workflows"]] == ["NW1", "NW2", "NW3", "NW4"]
+
+    # NW4 wellbeing HR alert strips raw disclosure text and targets nw4-wellbeing-hr-alert
+    wb = n8n_hooks.emit_wellbeing_hr_alert(
+        "employee_emotional_distress",
+        {
+            "session_id": "t-wb-1",
+            "safety_kind": "self_harm",
+            "message": "SENSITIVE RAW DISCLOSURE MUST NOT LEAVE",
+            "summary": "Employee triggered confidential crisis-support response.",
+        },
+    )
+    assert wb["workflow"] == "nw4-wellbeing-hr-alert"
+    assert wb["event_type"] == "employee_emotional_distress"
+    assert "SENSITIVE RAW" not in str(wb)
     assert len(n8n_st["recent_events"]) >= 2
 
     # Clear single approval, clear decided approvals, and clear escalations
@@ -1148,9 +1162,9 @@ def test_true_screening_cost_reported_in_direct_variable_inr_and_eval():
     with patch("hrassist.guardrails.screen", side_effect=_metered_screen):
         r = client.post("/chat", json={"session_id": "web-cost-verify", "message": "What is the hotel cap for L3 in Mumbai?"}).json()
         assert r["tier"] == 0
-        # 580 * 6.38/1e6 + 12 * 25.50/1e6 = 0.0040064 INR
-        assert r["variable_cost_inr"] == pytest.approx(0.0040064, rel=1e-3)
-        assert r["cost_breakdown"]["direct_variable_inr"] == pytest.approx(0.0040064, rel=1e-3)
+        # 580 * 14.45/1e6 + 12 * 30.60/1e6 = 0.0087482 INR (revised 2026-12-28 paid rates)
+        assert r["variable_cost_inr"] == pytest.approx(0.0087482, rel=1e-3)
+        assert r["cost_breakdown"]["direct_variable_inr"] == pytest.approx(0.0087482, rel=1e-3)
         assert r["in_tokens"] == 580 and r["out_tokens"] == 12
 
         ev = client.post("/admin/eval/v2", json={"n_cases": 20, "seed": 2026}).json()

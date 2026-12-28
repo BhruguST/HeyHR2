@@ -3,10 +3,11 @@
 FastAPI stays 100% independent of n8n for the fast 4-Tier AI hot path.
 When N8N_WEBHOOK_BASE_URL is configured (e.g. http://localhost:5678/webhook),
 this dispatcher fires non-blocking background webhooks with shared secret authentication
-(`X-N8N-Webhook-Secret`) for our 3 active Round 3 workflows:
+(`X-N8N-Webhook-Secret`) for our 4 active Round 3 workflows:
   - NW1 (nw1-approval-escalation): In-chat approval requests + Admin approve/reject updates
   - NW2 (nw2-policy-sync-notify): Inline policy edit diffs + unified handbook uploads
   - NW3 (nw3-escalation-alerts): Unanswered HR escalations + guardrail alerts
+  - NW4 (nw4-wellbeing-hr-alert): Redacted urgent HR wellbeing alerts on emotional distress/crisis responses
 
 If n8n is offline or unset (e.g. Vercel serverless), every call degrades gracefully to
 `mode="local_only"` and logs the event locally without blocking the user request.
@@ -131,6 +132,15 @@ def emit_policy_change_event(event_type: str, diff_payload: dict[str, Any]) -> d
 
 def emit_escalation_or_alert(event_type: str, payload: dict[str, Any]) -> dict[str, Any]:
     return fire_n8n_webhook("nw3-escalation-alerts", event_type, payload)
+
+
+def emit_wellbeing_hr_alert(event_type: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """Notify HR confidentially when an employee triggers an emotional-distress/crisis support reply.
+    Privacy invariant: NEVER include raw employee disclosure text in `payload`.
+    """
+    safe_payload = {k: v for k, v in (payload or {}).items() if k not in ("message", "raw_message", "text", "question")}
+    safe_payload["raw_message_included"] = False
+    return fire_n8n_webhook("nw4-wellbeing-hr-alert", event_type, safe_payload)
 
 
 def get_webhook_log(limit: int = 20) -> list[dict[str, Any]]:

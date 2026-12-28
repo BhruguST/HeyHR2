@@ -1,0 +1,95 @@
+{
+  "id": "NW4_WELLBEING_HR_ALERT_WORKFLOW",
+  "name": "NW4 — Employee Emotional Distress & Wellbeing HR Alert",
+  "active": true,
+  "nodes": [
+    {
+      "id": "nw4-webhook",
+      "webhookId": "nw4-wellbeing-hr-alert",
+      "name": "Wellbeing Distress Alert Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [220, 260],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "nw4-wellbeing-hr-alert",
+        "responseMode": "lastNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "nw4-parse",
+      "name": "Normalize Redacted Wellbeing Alert",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [480, 260],
+      "parameters": {
+        "jsCode": "const raw = $input.first().json;\nconst body = raw.body || raw;\nconst p = body.payload || {};\nconst kind = p.safety_kind || 'self_harm';\nreturn [{ json: {\n  workflow: 'NW4',\n  status: 'processed_by_n8n',\n  event_type: body.event_type || 'employee_emotional_distress',\n  safety_kind: kind,\n  severity: kind === 'self_harm' ? 'CRITICAL' : 'HIGH',\n  session_id: p.session_id || null,\n  employee_id: p.employee_id || null,\n  employee_name: p.employee_name || 'Employee (see confidential session)',\n  trigger_source: p.trigger_source || 'safety_support_response',\n  helplines_shown: p.helplines_shown !== false,\n  raw_message_included: false,\n  summary: p.summary || 'Employee triggered confidential emotional-distress support response (helplines displayed; raw message redacted).',\n  processed_at: new Date().toISOString()\n}}];"
+      }
+    },
+    {
+      "id": "nw4-if-crisis",
+      "name": "Route Urgent Wellbeing vs Confidential Support",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [740, 260],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "cond-nw4-crisis",
+              "leftValue": "={{ $json.safety_kind }}",
+              "rightValue": "self_harm",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "nw4-hr-urgent",
+      "name": "Notify HR Wellbeing & EAP (Urgent Confidential)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1030, 180],
+      "parameters": {
+        "jsCode": "const item = $input.first().json;\nreturn [{ json: {\n  ...item,\n  channel: 'hr_wellbeing_urgent_outreach',\n  sla_minutes: 15,\n  recommended_action: 'Confidential HR/EAP check-in with employee (do not quote or store chat transcript). Helplines (112, Tele-MANAS 14416) were already shown in-chat.',\n  notify_roles: ['hr_wellbeing_lead', 'eap_counselor']\n} }];"
+      }
+    },
+    {
+      "id": "nw4-hr-confidential",
+      "name": "Route Confidential HR Support Alert",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1030, 340],
+      "parameters": {
+        "jsCode": "const item = $input.first().json;\nreturn [{ json: {\n  ...item,\n  channel: 'hr_confidential_support_queue',\n  sla_minutes: 60,\n  recommended_action: 'Confidential HR/ICC follow-up (raw message redacted).',\n  notify_roles: ['hr_admin']\n} }];"
+      }
+    }
+  ],
+  "connections": {
+    "Wellbeing Distress Alert Webhook": {
+      "main": [[{ "node": "Normalize Redacted Wellbeing Alert", "type": "main", "index": 0 }]]
+    },
+    "Normalize Redacted Wellbeing Alert": {
+      "main": [[{ "node": "Route Urgent Wellbeing vs Confidential Support", "type": "main", "index": 0 }]]
+    },
+    "Route Urgent Wellbeing vs Confidential Support": {
+      "main": [
+        [{ "node": "Notify HR Wellbeing & EAP (Urgent Confidential)", "type": "main", "index": 0 }],
+        [{ "node": "Route Confidential HR Support Alert", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "settings": { "executionOrder": "v1" }
+}

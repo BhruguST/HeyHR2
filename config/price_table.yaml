@@ -1,6 +1,7 @@
 # Dated price table. Every reported number must carry price_date.
 # Prices in INR per 1M tokens (converted at usd_inr below from published vendor list prices).
-price_date: "2026-12-07"
+# All LLM models priced at standard paid API list rates (no free-tier / AI Pro credits deducted).
+price_date: "2026-12-28"
 usd_inr: 85.0
 
 models:
@@ -12,16 +13,16 @@ models:
     in_per_m: 25.50      # $0.30 / 1M input
     out_per_m: 212.50    # $2.50 / 1M output
   gemini/gemini-3-flash-preview:
-    in_per_m: 25.50      # $0.30 / 1M input (free-tier preview reference rate)
-    out_per_m: 212.50    # $2.50 / 1M output
+    in_per_m: 42.50      # $0.50 / 1M input (standard paid API list price)
+    out_per_m: 255.00    # $3.00 / 1M output (standard paid API list price)
 
   # Small / Guardrail tier (Tier 2, screening & free-tier failover)
   groq/openai/gpt-oss-20b:
-    in_per_m: 6.38       # $0.075 / 1M input
-    out_per_m: 25.50     # $0.30 / 1M output
+    in_per_m: 14.45      # $0.17 / 1M input (standard paid API list price)
+    out_per_m: 30.60     # $0.36 / 1M output (standard paid API list price)
   groq/openai/gpt-oss-safeguard-20b:
-    in_per_m: 6.38       # $0.075 / 1M input
-    out_per_m: 25.50     # $0.30 / 1M output
+    in_per_m: 14.45      # $0.17 / 1M input (standard paid API list price)
+    out_per_m: 30.60     # $0.36 / 1M output (standard paid API list price)
   gemini/gemini-3.1-flash-lite:
     in_per_m: 21.25      # $0.25 / 1M input (Google AI Studio standard list price)
     out_per_m: 127.50    # $1.50 / 1M output (Google AI Studio standard list price)
@@ -31,8 +32,8 @@ models:
     in_per_m: 8.50       # $0.10 / 1M input
     out_per_m: 25.50     # $0.30 / 1M output
   gemini/gemma-4-26b-a4b-it:
-    in_per_m: 0.0        # $0.00 Google AI Studio free tier (Vertex AI MaaS paid ref: $0.15 in / $0.60 out = ₹12.75 / ₹51.00)
-    out_per_m: 0.0
+    in_per_m: 12.75      # $0.15 / 1M input (Vertex AI MaaS standard paid list price; no free-tier / AI Pro discount)
+    out_per_m: 51.00     # $0.60 / 1M output (Vertex AI MaaS standard paid list price)
 
 embedding:
   local-bge-small:
