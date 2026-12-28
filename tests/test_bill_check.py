@@ -297,11 +297,11 @@ def test_stress_12mp_tilted_3page_and_page_limit():
     assert res_pdf3["meta"]["pages_total"] == 3
     assert res_pdf3["meta"]["pages_skipped"] == 0
 
-    # 4-page scanned PDF (exceeds limit 3 -> page 4 skipped -> affected checks not_checked)
-    pdf4 = _images_to_scanned_pdf([p1, p2, p3, p1])
-    res_pdf4 = run_bill_check(validation_id="V-PDF4", raw_bytes=pdf4, filename="scan4.pdf", content_type="application/pdf")
-    assert res_pdf4["meta"]["pages_skipped"] == 1
-    assert next(c for c in res_pdf4["checks"] if c["id"] == "arithmetic")["status"] == "not_checked"
+    # 7-page scanned PDF (exceeds limit 6 -> page 7 skipped -> affected checks not_checked)
+    pdf7 = _images_to_scanned_pdf([p1, p2, p3, p1, p2, p3, p1])
+    res_pdf7 = run_bill_check(validation_id="V-PDF7", raw_bytes=pdf7, filename="scan7.pdf", content_type="application/pdf")
+    assert res_pdf7["meta"]["pages_skipped"] == 1
+    assert next(c for c in res_pdf7["checks"] if c["id"] == "arithmetic")["status"] == "not_checked"
 
 
 def test_under_60_checkable_points_cannot_judge():

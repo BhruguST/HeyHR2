@@ -24,7 +24,7 @@ _CURRENCY_AMT_RE = re.compile(r"(?:Rs\.?|RS\.?|INR|₹)\s*(\d{1,3}(?:,\d{2,3})*(
 _PLAIN_AMT_RE = re.compile(r"\b(\d{1,3}(?:,\d{2,3})*(?:\.\d{2})|\d+(?:\.\d{2}))\b")
 _TRAILING_AMT_RE = re.compile(r"(-?\d{1,3}(?:,\d{2,3})*(?:\.\d{1,2})?|-?\d+(?:\.\d{1,2})?)\s*$")
 _INV_NO_RE = re.compile(
-    r"\b(?:invoice\s*(?:no|number|#)|inv\s*(?:no|#)|bill\s*(?:no|number|#)|receipt\s*(?:no|number|#))\s*[:\-]?\s*([A-Z0-9][A-Z0-9/\-]{2,24})",
+    r"\b(?:invoice\s*(?:no|number|#)|inv\s*(?:no|#)|bill\s*(?:no|number|#)|receipt\s*(?:no|number|#)|booking\s*(?:id|no|ref))\s*[:\-]?\s*([A-Z0-9][A-Z0-9/\-]{2,24})",
     re.I,
 )
 _VENDOR_SKIP_RE = re.compile(
@@ -96,7 +96,7 @@ def _get_lines(eb: ExtractedBill) -> list[str]:
 def _parse_invoice_date(text: str) -> date | None:
     # Prefer date on a line mentioning "Date" / "Dated"
     lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
-    ordered = sorted(lines, key=lambda l: 0 if re.search(r"\b(?:invoice\s*date|bill\s*date|dated|date)\b", l, re.I) else 1)
+    ordered = sorted(lines, key=lambda l: 0 if re.search(r"\b(?:invoice\s*date|bill\s*date|booked\s*on|dated|date)\b", l, re.I) else 1)
     for ln in ordered:
         m = re.search(r"\b(20\d{2})[-/](\d{1,2})[-/](\d{1,2})\b", ln)
         if m:

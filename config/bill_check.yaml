@@ -41,7 +41,7 @@ ocr:
   min_amount_confidence: 0.72
   max_image_dim_px: 1800
   pdf_render_scale: 2.0
-  max_pdf_pages: 3
+  max_pdf_pages: 6
   row_y_tolerance_ratio: 0.6
   time_budget_seconds: 40.0
   blur_laplacian_warn: 45.0
